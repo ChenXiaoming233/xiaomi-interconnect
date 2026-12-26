@@ -3,6 +3,8 @@
 //! 守护进程独占该状态机，负责读取/持久化更新偏好、防并发重复检查或下载、
 //! 后台流式下载与 `SHA-256` 校验，以及协调原地替换与重启。
 
+mod staging;
+
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,14 +17,15 @@ use crate::application_events::Domain;
 use crate::host::config::AppConfig;
 use crate::host::updater::fetch::{download_and_verify, fetch_channel_manifest, FetchOutcome};
 use crate::host::updater::installer::{
-    detect_install_mode, prepare_apply_or_open, select_best_asset, PlatformInstallMode,
+    detect_install_mode, detect_platform_target, prepare_apply_or_open, PlatformInstallMode,
 };
 use crate::host::updater::version::{
     build_applicable_release_notes, evaluate_manifest, BuildIdentity,
 };
 use crate::host::updater::{
     staging_dir, ApplyAction, AvailableUpdate, InstallCapability, StagedUpdateMeta,
-    UpdateAvailabilityKind, UpdateChannel, UpdaterPhase, UpdaterView, PROJECT_RELEASES_URL,
+    UpdateAvailabilityKind, UpdateChannel, UpdateManifest, UpdaterPhase, UpdaterView,
+    PROJECT_RELEASES_URL,
 };
 
 use super::{runtime_build_id, Runtime};
@@ -41,21 +44,36 @@ struct UpdaterInner {
 /// 挂在 [`Runtime`] 上的更新状态控制器。
 pub(crate) struct RuntimeUpdater {
     identity: BuildIdentity,
+    platform: &'static str,
     install_mode: PlatformInstallMode,
     inner: Mutex<UpdaterInner>,
     scheduler_started: AtomicBool,
 }
 
 impl RuntimeUpdater {
-    /// 构造初始状态机；若暂存目录已有有效且未生效的已校验更新包则直接恢复为 `ReadyToInstall`。
+    /// 仅恢复与当前架构和安装形态兼容、尚未生效的暂存包。
     pub(crate) fn new(data_dir: &Path) -> Self {
-        let identity = BuildIdentity::parse(env!("CARGO_PKG_VERSION"), runtime_build_id());
-        let install_mode = detect_install_mode();
-        let initial_phase = restore_staged_phase(data_dir, &identity.raw_build_id)
-            .unwrap_or(UpdaterPhase::Idle);
+        Self::from_installation(
+            data_dir,
+            BuildIdentity::parse(env!("CARGO_PKG_VERSION"), runtime_build_id()),
+            detect_platform_target(),
+            detect_install_mode(),
+        )
+    }
+
+    fn from_installation(
+        data_dir: &Path,
+        identity: BuildIdentity,
+        platform: &'static str,
+        install_mode: PlatformInstallMode,
+    ) -> Self {
+        let initial_phase =
+            staging::restore(data_dir, &identity.raw_build_id, platform, &install_mode)
+                .unwrap_or(UpdaterPhase::Idle);
 
         Self {
             identity,
+            platform,
             install_mode,
             inner: Mutex::new(UpdaterInner {
                 phase: initial_phase,
@@ -70,7 +88,10 @@ impl RuntimeUpdater {
 
     fn effective_channel(&self, config: &AppConfig) -> UpdateChannel {
         config.update_channel.unwrap_or_else(|| {
-            UpdateChannel::default_for_build_id(env!("CARGO_PKG_VERSION"), &self.identity.raw_build_id)
+            UpdateChannel::default_for_build_id(
+                env!("CARGO_PKG_VERSION"),
+                &self.identity.raw_build_id,
+            )
         })
     }
 
@@ -78,29 +99,6 @@ impl RuntimeUpdater {
         config
             .auto_download_updates
             .unwrap_or_else(|| channel.default_auto_download())
-    }
-}
-
-fn restore_staged_phase(data_dir: &Path, current_build_id: &str) -> Option<UpdaterPhase> {
-    let meta_path = staging_dir(data_dir).join("staged-meta.json");
-    let raw = std::fs::read_to_string(&meta_path).ok()?;
-    let meta: StagedUpdateMeta = serde_json::from_str(&raw).ok()?;
-    if meta.target.build_id == current_build_id || !meta.staged_path.is_file() {
-        return None;
-    }
-    Some(UpdaterPhase::ReadyToInstall {
-        target: meta.target,
-        staged_path: meta.staged_path,
-        install_command_hint: meta.install_command_hint,
-    })
-}
-
-fn persist_staged_meta(data_dir: &Path, meta: &StagedUpdateMeta) {
-    let dir = staging_dir(data_dir);
-    if std::fs::create_dir_all(&dir).is_ok() {
-        if let Ok(bytes) = serde_json::to_vec_pretty(meta) {
-            let _ = crate::host::atomic_file::write(&dir.join("staged-meta.json"), &bytes);
-        }
     }
 }
 
@@ -148,11 +146,7 @@ impl Runtime {
         if self.updater.identity.is_dev_source() {
             return;
         }
-        if self
-            .updater
-            .scheduler_started
-            .swap(true, Ordering::AcqRel)
-        {
+        if self.updater.scheduler_started.swap(true, Ordering::AcqRel) {
             return;
         }
 
@@ -265,106 +259,108 @@ impl Runtime {
         self.changes.notify(Domain::Updater);
 
         let result = fetch_channel_manifest(channel).await;
-        let now_ms = chrono::Utc::now().timestamp_millis();
-
-        let auto_download_target = {
-            let mut guard = self
-                .updater
-                .inner
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.checking = false;
-            guard.last_checked_unix_ms = Some(now_ms);
-
-            match result {
-                Ok(FetchOutcome::NoPublishedRelease) => {
-                    guard.phase = UpdaterPhase::NoPublishedRelease;
-                    None
-                }
-                Ok(FetchOutcome::Manifest(manifest)) => {
-                    match evaluate_manifest(&self.updater.identity, channel, &manifest) {
-                        None => {
-                            guard.phase = UpdaterPhase::UpToDate;
-                            None
-                        }
-                        Some(availability) => {
-                            if let Some(asset) =
-                                select_best_asset(&manifest, &self.updater.install_mode)
-                            {
-                                let target = AvailableUpdate {
-                                    channel: manifest.channel,
-                                    availability,
-                                    release_version: manifest.release_version.clone(),
-                                    base_version: manifest.base_version.clone(),
-                                    build_id: manifest.build_id.clone(),
-                                    git_sha: manifest.git_sha.clone(),
-                                    published_at: manifest.published_at_utc.clone(),
-                                    html_url: manifest.html_url.clone(),
-                                    release_notes: build_applicable_release_notes(
-                                        &self.updater.identity,
-                                        availability,
-                                        &manifest,
-                                    ),
-                                    asset_name: asset.name.clone(),
-                                    asset_url: asset.url.clone(),
-                                    asset_sha256: asset.sha256.clone(),
-                                    asset_size: asset.size,
-                                    capability: self.updater.install_mode.capability(),
-                                };
-
-                                // 若同 build_id 已校验就绪在暂存目录，直接维持 ReadyToInstall。
-                                let already_ready = matches!(
-                                    &guard.phase,
-                                    UpdaterPhase::ReadyToInstall {
-                                        target: existing,
-                                        staged_path,
-                                        ..
-                                    } if existing.build_id == target.build_id && staged_path.is_file()
-                                );
-                                if already_ready {
-                                    None
-                                } else {
-                                    let should_auto_download = !manual
-                                        && view.auto_download_enabled
-                                        && !self.updater.identity.is_dev_source()
-                                        && availability == UpdateAvailabilityKind::Upgrade
-                                        && target.capability == InstallCapability::InAppRestart
-                                        && view.ignored_build_id.as_deref()
-                                            != Some(target.build_id.as_str());
-                                    guard.phase = UpdaterPhase::Available(target.clone());
-                                    should_auto_download.then_some(target)
-                                }
-                            } else {
-                                guard.phase = UpdaterPhase::Error {
-                                    message: "当前系统架构在发布清单中未找到对应安装包".into(),
-                                    fallback_url: manifest.html_url,
-                                };
-                                None
-                            }
-                        }
-                    }
-                }
-                Err(err) => {
-                    tracing::warn!(%err, ?channel, "检查 GitHub 更新失败");
-                    if manual {
-                        guard.phase = UpdaterPhase::Error {
-                            message: err.to_string(),
-                            fallback_url: PROJECT_RELEASES_URL.to_owned(),
-                        };
-                    } else if matches!(guard.phase, UpdaterPhase::Checking) {
-                        guard.phase = UpdaterPhase::Idle;
-                    }
-                    None
-                }
-            }
-        };
+        let auto_download_target =
+            self.updater
+                .finish_check(&self.config.data_dir, &view, manual, result);
         self.changes.notify(Domain::Updater);
 
         if let Some(target) = auto_download_target {
             self.spawn_download_for_target(target);
         }
     }
+}
 
+impl RuntimeUpdater {
+    /// 只有明确的远端结果才撤销本地暂存记录。检查失败不改变下次启动时的恢复依据。
+    fn finish_check(
+        &self,
+        data_dir: &Path,
+        view: &UpdaterView,
+        manual: bool,
+        result: Result<FetchOutcome>,
+    ) -> Option<AvailableUpdate> {
+        let channel = view.channel;
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.checking = false;
+        guard.last_checked_unix_ms = Some(chrono::Utc::now().timestamp_millis());
+
+        let next = match result {
+            Ok(FetchOutcome::NoPublishedRelease) => UpdaterPhase::NoPublishedRelease,
+            Ok(FetchOutcome::Manifest(manifest)) => self.phase_for_manifest(channel, manifest),
+            Err(err) => {
+                tracing::warn!(%err, ?channel, "检查 GitHub 更新失败");
+                if manual {
+                    guard.phase = UpdaterPhase::Error {
+                        message: err.to_string(),
+                        fallback_url: PROJECT_RELEASES_URL.to_owned(),
+                    };
+                } else if matches!(guard.phase, UpdaterPhase::Checking) {
+                    guard.phase = UpdaterPhase::Idle;
+                }
+                return None;
+            }
+        };
+        if let UpdaterPhase::Available(target) = &next {
+            if staging::can_reuse(&guard.phase, target) {
+                return None;
+            }
+            // 手动检查时界面临时显示 Checking，仍可复用检查前已就绪的同一份包。
+            if matches!(guard.phase, UpdaterPhase::Checking)
+                && staging::can_reuse(&view.phase, target)
+            {
+                guard.phase = view.phase.clone();
+                return None;
+            }
+        }
+
+        // 持锁撤销恢复记录，再发布新状态，不能依赖下一次下载覆盖旧记录。
+        staging::invalidate(data_dir);
+        guard.phase = next;
+        let UpdaterPhase::Available(target) = &guard.phase else {
+            return None;
+        };
+        let should_auto_download = !manual
+            && view.auto_download_enabled
+            && !self.identity.is_dev_source()
+            && target.availability == UpdateAvailabilityKind::Upgrade
+            && target.capability == InstallCapability::InAppRestart
+            && view.ignored_build_id.as_deref() != Some(target.build_id.as_str());
+        should_auto_download.then(|| target.clone())
+    }
+
+    fn phase_for_manifest(&self, channel: UpdateChannel, manifest: UpdateManifest) -> UpdaterPhase {
+        let Some(availability) = evaluate_manifest(&self.identity, channel, &manifest) else {
+            return UpdaterPhase::UpToDate;
+        };
+        let Some(asset) = self
+            .install_mode
+            .select_best_asset(self.platform, &manifest.assets)
+        else {
+            return UpdaterPhase::Error {
+                message: "没有匹配的更新包，请前往发布页手动安装".into(),
+                fallback_url: manifest.html_url,
+            };
+        };
+        UpdaterPhase::Available(AvailableUpdate {
+            release_notes: build_applicable_release_notes(&self.identity, availability, &manifest),
+            channel: manifest.channel,
+            availability,
+            release_version: manifest.release_version,
+            base_version: manifest.base_version,
+            build_id: manifest.build_id,
+            git_sha: manifest.git_sha,
+            published_at: manifest.published_at_utc,
+            html_url: manifest.html_url,
+            asset_name: asset.name.clone(),
+            asset_url: asset.url.clone(),
+            asset_sha256: asset.sha256.clone(),
+            asset_size: asset.size,
+            capability: self.install_mode.capability(),
+        })
+    }
+}
+
+impl Runtime {
     /// 启动当前可用更新包的流式下载与 `SHA-256` 校验。
     pub(crate) fn start_update_download(self: &Arc<Self>) -> Result<()> {
         let target = {
@@ -375,6 +371,9 @@ impl Runtime {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             if guard.downloading {
                 return Ok(());
+            }
+            if guard.checking {
+                bail!("正在检查更新，请在检查完成后重试");
             }
             match &guard.phase {
                 UpdaterPhase::Available(target) => target.clone(),
@@ -394,7 +393,11 @@ impl Runtime {
                 .inner
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if guard.downloading {
+            // 后台巡检期间仍可能显示上一次的 Available，不能让旧下载在记录失效后写回。
+            if guard.checking
+                || guard.downloading
+                || !matches!(&guard.phase, UpdaterPhase::Available(current) if current == &target)
+            {
                 return;
             }
             guard.downloading = true;
@@ -443,10 +446,7 @@ impl Runtime {
                     .inner
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                let was_cancelled = guard
-                    .cancel_tx
-                    .as_ref()
-                    .is_some_and(|tx| *tx.borrow());
+                let was_cancelled = guard.cancel_tx.as_ref().is_some_and(|tx| *tx.borrow());
                 guard.downloading = false;
                 guard.cancel_tx = None;
 
@@ -458,7 +458,7 @@ impl Runtime {
                             staged_path: staged_path.clone(),
                             install_command_hint: hint.clone(),
                         };
-                        persist_staged_meta(&rt.config.data_dir, &meta);
+                        staging::persist(&rt.config.data_dir, &meta);
                         tracing::info!(
                             version = %target.release_version,
                             path = %staged_path.display(),
@@ -506,18 +506,8 @@ impl Runtime {
 
     /// 应用已校验就绪的更新包（原地替换并安排重启，或由系统打开安装包）。
     pub(crate) fn apply_ready_update(&self, reopen_ui: bool) -> Result<ApplyAction> {
-        let staged_path = {
-            let guard = self
-                .updater
-                .inner
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            match &guard.phase {
-                UpdaterPhase::ReadyToInstall { staged_path, .. } => staged_path.clone(),
-                _ => bail!("尚未下载并校验就绪的更新包"),
-            }
-        };
-
+        let staged_path = staging::verified_path(&self.updater.inner, &self.config.data_dir)
+            .inspect_err(|_| self.changes.notify(Domain::Updater))?;
         let custom_data_dir = (self.config.data_dir != crate::paths::default_data_directory())
             .then_some(self.config.data_dir.as_path());
         prepare_apply_or_open(

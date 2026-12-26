@@ -9,6 +9,8 @@ mod ffmpeg;
 mod libav;
 #[cfg(target_os = "windows")]
 mod media_foundation;
+#[cfg(any(target_os = "windows", test))]
+mod mf_layout;
 #[cfg(target_os = "macos")]
 mod videotoolbox;
 use ffmpeg::FfmpegYuvPipeDecoder;

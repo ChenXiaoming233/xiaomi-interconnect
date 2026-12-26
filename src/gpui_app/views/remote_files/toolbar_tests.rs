@@ -200,20 +200,119 @@ fn storage_follows_its_device_and_reading_it_preserves_the_directory(cx: &mut Te
 }
 
 #[gpui::test]
+fn cached_directory_keeps_the_connection_error_and_retry_visible(cx: &mut TestAppContext) {
+    let backend = TestBackend::new();
+    let (page, cx) = open_page(&backend, cx);
+    page.update(cx, |page, cx| {
+        page.set_entries_for_test(vec![cached_directory()]);
+        let mut target = page.remote_file_states[0].clone();
+        target.indexed_file_count = 1;
+        let generation = page.request_generation;
+        let id = target.device_id.clone();
+        let snapshot = Ok(vec![target.clone()]);
+        assert!(page.apply_connection_snapshot(generation, &id, snapshot, false, cx));
+        target.last_error = Some("手机文件服务响应超时".into());
+        assert!(!page.apply_connection_snapshot(generation, &id, Ok(vec![target]), false, cx));
+    });
+    cx.simulate_resize(crate::gpui_app::workspace_window_sizes(true).1);
+    cx.run_until_parked();
+    let hint = cx.debug_bounds("rf-connection-hint").unwrap();
+    let retry = cx.debug_bounds("rf-retry").unwrap();
+    assert!(retry.bottom() <= hint.top());
+    assert!(hint.bottom() <= cx.debug_bounds("rf-rename-0").unwrap().top());
+    assert!(cx.debug_bounds("rf-connect").is_none());
+    page.update(cx, |page, cx| {
+        let state = &mut page.remote_file_states[0];
+        state.auth_status = "authorized".into();
+        state.mount_ready = true;
+        state.last_error = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("rf-retry").is_none());
+    assert!(cx.debug_bounds("rf-connection-hint").is_none());
+    assert!(cx.debug_bounds("rf-rename-0").is_some());
+}
+
+#[gpui::test]
+fn phone_confirmation_waits_and_authorized_errors_allow_retry(cx: &mut TestAppContext) {
+    let backend = TestBackend::new();
+    let (page, cx) = open_page(&backend, cx);
+    page.update(cx, |page, cx| {
+        page.set_entries_for_test(vec![cached_directory()]);
+        let mut state = page.remote_file_states[0].clone();
+        state.auth_status = "waiting_phone_confirm".into();
+        state.last_error = Some("请在手机上确认文件访问请求".into());
+        let id = state.device_id.clone();
+        let current = page.request_generation;
+        assert!(page.apply_connection_snapshot(current, &id, Ok(vec![state]), false, cx));
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("rf-connection-hint").is_some());
+    assert!(cx.debug_bounds("rf-retry").is_none());
+    page.update(cx, |page, cx| {
+        let mut state = page.remote_file_states[0].clone();
+        state.auth_status = "authorized".into();
+        state.mount_ready = true;
+        state.last_error = Some("手机文件服务连接已断开，请重新连接".into());
+        let id = state.device_id.clone();
+        let current = page.request_generation;
+        assert!(!page.apply_connection_snapshot(current, &id, Ok(vec![state]), false, cx));
+        assert_eq!(page.request_generation, current);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("rf-connection-hint").is_some());
+    assert!(cx.debug_bounds("rf-retry").is_some());
+}
+
+#[gpui::test]
+fn connection_watch_ignores_stale_results_and_stops_on_timeout(cx: &mut TestAppContext) {
+    let backend = TestBackend::new();
+    let (page, cx) = open_page(&backend, cx);
+    page.update(cx, |page, cx| {
+        let first = page.remote_file_states[0].clone();
+        let generation = page.request_generation;
+        let mut second = first.clone();
+        second.device_id = "fixture-tablet".into();
+        page.remote_file_states.push(second.clone());
+        page.remote_file_device_id = Some(second.device_id.clone());
+        let old_id = first.device_id.as_str();
+        assert!(!page.apply_connection_snapshot(generation, old_id, Ok(vec![]), false, cx));
+        assert_eq!(page.remote_file_states[0], first);
+        page.on_deactivate(cx);
+        let id = second.device_id.clone();
+        assert!(!page.apply_connection_snapshot(generation, &id, Ok(vec![]), false, cx));
+        assert_eq!(page.remote_file_states[1], second);
+        let current = page.request_generation;
+        assert!(!page.apply_connection_snapshot(current, &id, Ok(vec![second]), true, cx));
+        assert!(page.remote_file_states[1]
+            .last_error
+            .as_deref()
+            .unwrap()
+            .contains("超时"));
+        assert!(!connection::pending(&page.remote_file_states[1]));
+    });
+}
+
+fn cached_directory() -> crate::application_api::RemoteFileEntry {
+    crate::application_api::RemoteFileEntry {
+        name: "示例目录".into(),
+        path: "/sdcard/示例目录".into(),
+        parent_path: "/sdcard".into(),
+        is_dir: true,
+        size: 0,
+        category: RemoteFileCategory::All,
+        mirror_resource_url: None,
+        local_cache_path: None,
+    }
+}
+
+#[gpui::test]
 fn add_menu_stays_aligned_and_blocks_clicks_on_other_controls(cx: &mut TestAppContext) {
     let backend = TestBackend::new();
     let (page, cx) = open_page(&backend, cx);
     page.update(cx, |page, cx| {
-        page.set_entries_for_test(vec![crate::application_api::RemoteFileEntry {
-            name: "示例目录".into(),
-            path: "/sdcard/示例目录".into(),
-            parent_path: "/sdcard".into(),
-            is_dir: true,
-            size: 0,
-            category: RemoteFileCategory::All,
-            mirror_resource_url: None,
-            local_cache_path: None,
-        }]);
+        page.set_entries_for_test(vec![cached_directory()]);
         cx.notify();
     });
     let (initial, minimum) = crate::gpui_app::workspace_window_sizes(true);

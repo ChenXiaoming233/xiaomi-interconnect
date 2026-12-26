@@ -10,6 +10,18 @@ use std::{
 
 impl Runtime {
     pub(crate) fn remote_file_status(self: &Arc<Self>) -> Vec<RemoteDeviceFileState> {
+        self.collect_remote_file_states(true)
+    }
+
+    /// 跟进在途连接时仍按当前账号和设备能力过滤，不注册设备或触发自动重连。
+    pub(crate) fn remote_file_status_snapshot(self: &Arc<Self>) -> Vec<RemoteDeviceFileState> {
+        self.collect_remote_file_states(false)
+    }
+
+    fn collect_remote_file_states(
+        self: &Arc<Self>,
+        auto_connect: bool,
+    ) -> Vec<RemoteDeviceFileState> {
         let mut eligible: Vec<_> = self
             .current_visible_discovered_devices()
             .into_iter()
@@ -28,15 +40,20 @@ impl Runtime {
                 crate::continuity::discovery::endpoint_cache::same_device_id(&d.device_id, id)
             })
         };
-        for d in &eligible {
-            let ip = d.ip_addresses.first().map(String::as_str).unwrap_or("");
-            self.plugin_host
-                .remote_file
-                .register_peer(&d.device_id, &d.device_name, ip);
+        if auto_connect {
+            for d in &eligible {
+                let ip = d.ip_addresses.first().map(String::as_str).unwrap_or("");
+                self.plugin_host
+                    .remote_file
+                    .register_peer(&d.device_id, &d.device_name, ip);
+            }
         }
-        let now_ms = crate::host::clock::unix_ms_i64();
         let mut devices = self.plugin_host.remote_file.device_states();
         devices.retain(|state| visible_id(&state.device_id));
+        if !auto_connect {
+            return devices;
+        }
+        let now_ms = crate::host::clock::unix_ms_i64();
         let lan_target = eligible.iter().find(|d| {
             !d.ip_addresses.is_empty()
                 && devices.iter().any(|state| {

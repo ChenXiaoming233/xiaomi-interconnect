@@ -9,6 +9,15 @@ pub(super) fn chrome_bar_height_for_window(win_h: f32) -> f32 {
     (win_h * 0.040).round().clamp(42.0, 72.0)
 }
 
+/// Win32 的缩放框在客户区之外，客户区内另留可抓取的侧边，单位为物理像素。
+pub(super) fn video_side_inset() -> f32 {
+    if cfg!(target_os = "windows") {
+        12.0
+    } else {
+        2.0
+    }
+}
+
 /// 计算给定逻辑窗口高度对应的顶部与底部装饰栏逻辑高度，严格匹配渲染器物理像素公式。
 fn chrome_heights_logical(
     win_h_logical: f32,
@@ -48,7 +57,7 @@ pub(super) fn compute_window_size_for_display(
     };
     let eff_screen_w = if screen_w > 0 { screen_w } else { 1920 };
     let eff_screen_h = if screen_h > 0 { screen_h } else { 1080 };
-    let pad_x_total = 4.0 / backing;
+    let pad_x_total = 2.0 * video_side_inset() / backing;
 
     if aspect > 1.0 {
         // 横屏模式：按屏幕宽度约 51% 计算视频区域宽度，并限制高度不超过屏幕高度 72%

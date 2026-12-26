@@ -19,7 +19,7 @@ macro_rules! command_names {
             Cast => [MirrorOpenScreen, MirrorOpenApp],
             RemoteFile => [RemoteFileStatus, RemoteFileConnect, RemoteFileList, RemoteFileCategory,
                 RemoteFileSearch, RemoteFileMkdir, RemoteFileRename, RemoteFileDelete, RemoteFileDownload,
-                RemoteFileUpload, RemoteFileMountOpen, RemoteFileWriteback],
+                RemoteFileUpload, RemoteFileMountOpen, RemoteFileWriteback, RemoteFileStatusSnapshot],
             Notification => [NotificationHistoryPage, NotificationRelay, NotificationDelete, NotificationClear],
             Ring => [RingSnapshot, RingStart, RingStop],
             Hotspot => [HotspotSnapshot, HotspotSetEnabled, HotspotConnectWifi],

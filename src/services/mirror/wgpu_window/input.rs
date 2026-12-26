@@ -5,6 +5,9 @@ use super::session_control::{MirrorWindowBackend, MirrorWindowControl};
 use crate::services::mirror::protocol::command_type;
 use std::time::{Duration, Instant};
 
+#[cfg(any(target_os = "windows", test))]
+mod windows;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ChromeAction {
     None,
@@ -55,7 +58,7 @@ impl MirrorInputHandler {
     /// - 11：右上最小化
     /// - 12：右上缩放
     /// - 20、21、22：刷新 IDR、置顶、声音，原生标题栏靠右，其余靠左
-    /// - 30：顶部可拖动区域
+    /// - 30：可拖动区域
     /// - 0..=2：底部导航栏（最近任务、主页、返回）
     /// - -1：视频区域
     fn hit_test_chrome_with_rect(
@@ -131,6 +134,10 @@ impl MirrorInputHandler {
     }
 
     fn pointer_target(&self, x: f32, y: f32, win_w: f32, win_h: f32, video_rect: [f32; 4]) -> i32 {
+        // 悬停与松键只比较按钮，按下时另用渲染器最后一帧的圆角判定是否发给手机。
+        #[cfg(target_os = "windows")]
+        return self.windows_target(x, y, [win_w, win_h], video_rect, [0.0; 4]);
+        #[cfg(not(target_os = "windows"))]
         Self::hit_test_chrome_with_rect(x, y, win_w, win_h, video_rect, self.native_titlebar_height)
     }
 
@@ -230,6 +237,7 @@ impl MirrorInputHandler {
         }
         true
     }
+    #[cfg(not(target_os = "windows"))]
     pub(super) fn on_left_down(
         &mut self,
         x: f32,
@@ -239,6 +247,16 @@ impl MirrorInputHandler {
         video_rect: [f32; 4],
     ) -> ChromeAction {
         let hit = self.pointer_target(x, y, win_w, win_h, video_rect);
+        self.on_target_down(hit, x, y, video_rect)
+    }
+
+    pub(super) fn on_target_down(
+        &mut self,
+        hit: i32,
+        x: f32,
+        y: f32,
+        video_rect: [f32; 4],
+    ) -> ChromeAction {
         if hit == 30 {
             return ChromeAction::StartWindowDrag;
         }
@@ -250,6 +268,17 @@ impl MirrorInputHandler {
         self.last_motion_sent = Instant::now();
         self.control.send_finger_event(0, x, y, video_rect);
         ChromeAction::None
+    }
+
+    /// Win32 被其他窗口夺走鼠标捕获后收不到松键消息，取消手指且不触发按钮。
+    #[cfg(any(target_os = "windows", test))]
+    pub(super) fn cancel_press(&mut self, video_rect: [f32; 4]) {
+        self.pressed_id = -1;
+        if std::mem::take(&mut self.left_down_in_video) {
+            // Android ACTION_CANCEL 只终止手势，坐标不参与点击判定。
+            self.control
+                .send_finger_event(3, video_rect[0], video_rect[1], video_rect);
+        }
     }
 
     pub(super) fn on_left_up(
@@ -323,7 +352,12 @@ mod tests {
     fn custom_titlebar_keeps_window_controls_and_tools_aligned_to_video() {
         let hit = |x| {
             MirrorInputHandler::hit_test_chrome_with_rect(
-                x, 40.0, 600.0, 800.0, [52.0, 60.0, 496.0, 680.0], 0.0,
+                x,
+                40.0,
+                600.0,
+                800.0,
+                [52.0, 60.0, 496.0, 680.0],
+                0.0,
             )
         };
         assert_eq!([74.0, 108.0, 142.0].map(hit), [21, 20, 22]);

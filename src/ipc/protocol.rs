@@ -432,6 +432,8 @@ pub(crate) enum RpcRequest {
     SystemShutdown,
     /// 失效守护进程侧防火墙只读探测缓存并推送设备/诊断域刷新。
     SystemRefreshFirewallCache,
+    /// 仅读取已有远程文件连接的状态，避免跟进进度时启动新的连接。
+    RemoteFileStatusSnapshot,
 }
 
 /// 与 [`RpcRequest`] 一一对应的强类型 RPC 应答载荷。

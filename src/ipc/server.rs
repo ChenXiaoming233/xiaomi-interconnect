@@ -1004,6 +1004,10 @@ async fn dispatch_request(
             let states = client.remote_file().status().await?;
             Ok(RpcResponse::RemoteFileDevices(states))
         }
+        RpcRequest::RemoteFileStatusSnapshot => {
+            let states = client.remote_file().status_snapshot().await?;
+            Ok(RpcResponse::RemoteFileDevices(states))
+        }
         RpcRequest::RemoteFileConnect { device } => {
             let (device_id, states) = client.remote_file().connect(&device).await?;
             Ok(RpcResponse::RemoteFileConnected { device_id, states })

@@ -1,6 +1,6 @@
 //! 远程文件的桌面投影只保留目录和可用性信息，挂载凭据留在服务内部。
 
-use super::{client::RemoteFileApi, AppClient, AppResult};
+use super::{client::RemoteFileApi, AppClient, AppError, AppResult};
 use crate::ipc::protocol::{RpcRequest, RpcResponse};
 use crate::services::remote_file as service;
 use std::path::{Path, PathBuf};
@@ -75,6 +75,24 @@ pub(crate) struct RemoteFileEntry {
     pub local_cache_path: Option<String>,
 }
 
+/// 通道诊断可能包含对端原文、路径或挂载凭据。仅选择固定提示，原文不进入页面或 IPC。
+fn connection_hint(detail: &str) -> &'static str {
+    if detail.contains("WLAN 认证") || detail.contains("WLAN 互联会话") {
+        "尚未与手机建立局域网连接，请确认两台设备在同一网络"
+    } else if detail.contains("超时") || detail.contains("timeout") || detail.contains("timed out")
+    {
+        "手机文件服务响应超时，请检查网络和手机互联设置后重试"
+    } else if detail.contains("手机端拒绝") || detail.contains("信任校验失败") {
+        "手机未允许文件访问，请检查手机互联权限后重试"
+    } else if detail.contains("手机端需要确认") || detail.contains("请按手机提示") {
+        "请在手机上确认文件访问请求"
+    } else if detail.contains("通道断开") || detail.contains("主动断开") {
+        "手机文件服务连接已断开，请重新连接"
+    } else {
+        "无法连接手机文件服务，请检查网络和手机互联设置后重试"
+    }
+}
+
 fn devices(states: Vec<service::RemoteDeviceFileState>) -> Vec<RemoteDeviceFileState> {
     states
         .into_iter()
@@ -83,7 +101,6 @@ fn devices(states: Vec<service::RemoteDeviceFileState>) -> Vec<RemoteDeviceFileS
             device_name: s.device_name,
             reachable: !s.peer_ip.is_empty(),
             mount_ready: s.samba_info.is_some(),
-            auth_status: s.auth_status,
             indexed_file_count: s.indexed_file_count,
             storage_info: s
                 .storage_info
@@ -95,9 +112,16 @@ fn devices(states: Vec<service::RemoteDeviceFileState>) -> Vec<RemoteDeviceFileS
                 .collect(),
             last_error: if s.channel_unsupported {
                 Some("手机当前不支持远程文件通道".into())
+            } else if s.auth_status == "waiting_phone_confirm" {
+                Some("请在手机上确认文件访问请求".into())
+            } else if s.auth_status == "rejected" {
+                Some("手机未允许文件访问，请检查手机互联权限后重试".into())
             } else {
-                s.last_error.map(|_| "远程文件连接失败，请重新连接".into())
+                s.last_error
+                    .as_deref()
+                    .map(|detail| connection_hint(detail).into())
             },
+            auth_status: s.auth_status,
         })
         .collect()
 }
@@ -130,6 +154,22 @@ impl RemoteFileApi<'_> {
         self.0.run(|rt| Ok(devices(rt.remote_file_status()))).await
     }
 
+    /// 获取当前可见设备已登记的文件服务状态，跟进连接时不触发设备注册或重连。
+    pub(crate) async fn status_snapshot(&self) -> AppResult<Vec<RemoteDeviceFileState>> {
+        if let Some(ipc) = self.0.ipc_client() {
+            return match ipc
+                .request_async(RpcRequest::RemoteFileStatusSnapshot)
+                .await?
+            {
+                RpcResponse::RemoteFileDevices(states) => Ok(states),
+                _ => Err(AppClient::unexpected_ipc_response()),
+            };
+        }
+        self.0
+            .run(|rt| Ok(devices(rt.remote_file_status_snapshot())))
+            .await
+    }
+
     pub(crate) async fn connect(
         &self,
         device: &str,
@@ -146,7 +186,14 @@ impl RemoteFileApi<'_> {
         }
         self.0
             .run(move |rt| {
-                let (id, states) = rt.remote_file_connect(&id)?;
+                let (id, states) =
+                    rt.remote_file_connect(&id)
+                        .map_err(|err| match AppError::from(err) {
+                            AppError::RemoteFileConnectFailed(detail) => {
+                                AppError::RemoteFileConnectFailed(connection_hint(&detail).into())
+                            }
+                            other => other,
+                        })?;
                 Ok((id, devices(states)))
             })
             .await
@@ -343,5 +390,32 @@ impl RemoteFileApi<'_> {
                 Ok(())
             })
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_file_hints_never_expose_channel_diagnostics() {
+        for (status, unsupported, reason, expected) in [
+            ("error", false, "通道协商超时", "响应超时"),
+            ("error", false, "未完成 WLAN 认证", "局域网"),
+            ("error", true, "通道协商超时", "不支持"),
+            ("rejected", false, "拒绝", "权限"),
+            ("waiting_phone_confirm", false, "确认", "手机上确认"),
+            ("error", false, "未知故障", "无法连接"),
+        ] {
+            let projected = devices(vec![service::RemoteDeviceFileState {
+                auth_status: status.into(),
+                channel_unsupported: unsupported,
+                last_error: Some(format!("{reason} fixture-private-detail")),
+                ..Default::default()
+            }]);
+            let hint = projected[0].last_error.as_deref().unwrap();
+            assert!(hint.contains(expected), "{hint}");
+            assert!(!hint.contains("fixture-private-detail"));
+        }
     }
 }

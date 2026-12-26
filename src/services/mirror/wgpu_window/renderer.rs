@@ -60,7 +60,7 @@ pub(super) struct WgpuMirrorRenderer {
     pub(super) source_ip: String,
     pub(super) context: MirrorWindowBackend,
     pub(super) video_aspect: f32,
-    last_corner_radii: [f32; 4],
+    pub(super) last_corner_radii: [f32; 4],
     pub(super) hover_id: i32,
     pub(super) pressed_id: i32,
     pub(super) is_pinned: bool,
@@ -498,7 +498,7 @@ impl WgpuMirrorRenderer {
             bar_h
         };
         let win_h = (self.surface_config.height as f32).max(top_h + bar_h + 1.0);
-        let pad_x = 2.0;
+        let pad_x = super::geometry::video_side_inset();
         let avail_w = (win_w - pad_x * 2.0).max(1.0);
         let avail_h = (win_h - top_h - bar_h).max(1.0);
         let canvas_aspect = avail_w / avail_h;

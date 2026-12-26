@@ -282,6 +282,7 @@ async fn full_13_domains_roundtrip_over_real_local_ipc() {
     // 7. RemoteFile：状态查询与缺失挂载错误码
     let rf_devices = client.remote_file().status().await.unwrap();
     assert!(rf_devices.is_empty());
+    assert!(client.remote_file().status_snapshot().await.unwrap().is_empty());
     assert_eq!(
         client
             .remote_file()

@@ -1,28 +1,78 @@
 //! Windows Media Foundation 原生解码后端。
 
-use super::{DecodedYuvFrame, VideoCodec};
+use super::{mf_layout::MfLayout, DecodedYuvFrame, VideoCodec};
+use windows::Win32::Media::MediaFoundation::{
+    IMFMediaType, IMFSample, IMFTransform, MFVideoArea, MFVideoFormat_IYUV, MFVideoFormat_NV12,
+    MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_GEOMETRIC_APERTURE,
+    MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_SUBTYPE,
+};
 
-#[cfg(target_os = "windows")]
 pub struct WindowsMfDecoder {
-    transform: windows::Win32::Media::MediaFoundation::IMFTransform,
-    out_width: u32,
-    out_height: u32,
-    out_is_nv12: bool,
+    transform: IMFTransform,
+    /// 输入尚未给出参数集时 MFT 可能只提供占位类型，此时不可按旧尺寸读取输出。
+    layout: Option<MfLayout>,
 }
 
-#[cfg(target_os = "windows")]
 unsafe impl Send for WindowsMfDecoder {}
 
-#[cfg(target_os = "windows")]
+/// 参照 Microsoft Learn 的 MF_MT_MINIMUM_DISPLAY_APERTURE 和 MF_MT_DEFAULT_STRIDE。
+/// IMFMediaBuffer::Lock 读取连续表示，按媒体类型给出的默认行距解释。
+fn output_layout(media: &IMFMediaType, nv12: bool) -> Option<MfLayout> {
+    let size = unsafe { media.GetUINT64(&MF_MT_FRAME_SIZE) }.ok()?;
+    let stride = unsafe { media.GetUINT32(&MF_MT_DEFAULT_STRIDE) }.ok();
+    let areas = [MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_GEOMETRIC_APERTURE]
+        .into_iter()
+        .filter_map(|key| {
+            let mut bytes = [0u8; std::mem::size_of::<MFVideoArea>()];
+            let mut len = 0;
+            unsafe { media.GetBlob(&key, &mut bytes, Some(&mut len)) }.ok()?;
+            if len as usize != bytes.len() {
+                return None;
+            }
+            // MFVideoArea 只有整数成员，字节数组不保证结构体对齐。小数起点向内取整。
+            let area = unsafe { bytes.as_ptr().cast::<MFVideoArea>().read_unaligned() };
+            let dx = i32::from(area.OffsetX.fract != 0);
+            let dy = i32::from(area.OffsetY.fract != 0);
+            Some([
+                i32::from(area.OffsetX.value) + dx,
+                i32::from(area.OffsetY.value) + dy,
+                area.Area.cx.checked_sub(dx)?,
+                area.Area.cy.checked_sub(dy)?,
+            ])
+        });
+    MfLayout::new(
+        (size >> 32) as u32,
+        size as u32,
+        stride.map(|s| s as i32),
+        nv12,
+        areas,
+    )
+}
+
+/// 仅在锁有效期间借用解码缓冲区，空指针或残帧也必须释放成功取得的锁。
+fn copy_sample(sample: &IMFSample, layout: &MfLayout) -> Option<DecodedYuvFrame> {
+    let buffer = unsafe { sample.ConvertToContiguousBuffer() }.ok()?;
+    let mut ptr = std::ptr::null_mut();
+    let mut len = 0;
+    unsafe { buffer.Lock(&mut ptr, None, Some(&mut len)) }.ok()?;
+    let frame = if !ptr.is_null() && len >= layout.buffer_size() {
+        let bytes = unsafe { std::slice::from_raw_parts(ptr, layout.buffer_size() as usize) };
+        layout.copy_frame(bytes)
+    } else {
+        None
+    };
+    let _ = unsafe { buffer.Unlock() };
+    frame
+}
+
 impl WindowsMfDecoder {
     pub fn new(codec: VideoCodec) -> Option<Self> {
         use windows::core::GUID;
         use windows::Win32::Media::MediaFoundation::{
-            CLSID_MSH264DecoderMFT, IMFMediaType, IMFTransform, MFCreateMediaType,
-            MFMediaType_Video, MFStartup, MFVideoFormat_H264, MFVideoFormat_HEVC,
-            MFVideoFormat_IYUV, MFVideoFormat_NV12, MFSTARTUP_NOSOCKET,
+            CLSID_MSH264DecoderMFT, MFCreateMediaType, MFMediaType_Video, MFStartup,
+            MFVideoFormat_H264, MFVideoFormat_HEVC, MFSTARTUP_NOSOCKET,
             MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MF_API_VERSION,
-            MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
+            MF_MT_MAJOR_TYPE,
         };
         use windows::Win32::System::Com::{
             CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
@@ -64,45 +114,33 @@ impl WindowsMfDecoder {
 
             let mut dec = Self {
                 transform,
-                out_width: 1080,
-                out_height: 2400,
-                out_is_nv12: true,
+                layout: None,
             };
-            let _ = dec.negotiate_output_type();
+            dec.negotiate_output_type()?;
             let _ = dec
                 .transform
                 .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
             let _ = dec
                 .transform
                 .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
-            let _ = (MFVideoFormat_IYUV, MFVideoFormat_NV12);
             Some(dec)
         }
     }
 
     unsafe fn negotiate_output_type(&mut self) -> Option<()> {
-        use windows::Win32::Media::MediaFoundation::{
-            MFVideoFormat_IYUV, MFVideoFormat_NV12, MF_MT_FRAME_SIZE, MF_MT_SUBTYPE,
-        };
-
+        self.layout = None;
         let mut idx = 0u32;
         while let Ok(out_type) = unsafe { self.transform.GetOutputAvailableType(0, idx) } {
             idx += 1;
-            if let Ok(sub) = unsafe { out_type.GetGUID(&MF_MT_SUBTYPE) } {
-                if sub == MFVideoFormat_IYUV || sub == MFVideoFormat_NV12 {
-                    if unsafe { self.transform.SetOutputType(0, &out_type, 0) }.is_ok() {
-                        self.out_is_nv12 = sub == MFVideoFormat_NV12;
-                        if let Ok(packed_size) = unsafe { out_type.GetUINT64(&MF_MT_FRAME_SIZE) } {
-                            let w = (packed_size >> 32) as u32;
-                            let h = (packed_size & 0xFFFF_FFFF) as u32;
-                            if w > 0 && h > 0 {
-                                self.out_width = w;
-                                self.out_height = h;
-                            }
-                        }
-                        return Some(());
-                    }
-                }
+            let Ok(sub) = (unsafe { out_type.GetGUID(&MF_MT_SUBTYPE) }) else {
+                continue;
+            };
+            if (sub == MFVideoFormat_IYUV || sub == MFVideoFormat_NV12)
+                && unsafe { self.transform.SetOutputType(0, &out_type, 0) }.is_ok()
+            {
+                let current = unsafe { self.transform.GetOutputCurrentType(0) }.unwrap_or(out_type);
+                self.layout = output_layout(&current, sub == MFVideoFormat_NV12);
+                return Some(());
             }
         }
         None
@@ -120,26 +158,34 @@ impl WindowsMfDecoder {
     ) -> bool {
         use std::mem::ManuallyDrop;
         use windows::Win32::Media::MediaFoundation::{
-            IMFMediaBuffer, IMFSample, MFCreateMemoryBuffer, MFCreateSample,
-            MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
-            MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
+            MFCreateMemoryBuffer, MFCreateSample, MFT_OUTPUT_DATA_BUFFER,
+            MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MF_E_TRANSFORM_NEED_MORE_INPUT,
+            MF_E_TRANSFORM_STREAM_CHANGE,
         };
 
         if annex_b.is_empty() {
             return true;
         }
         unsafe {
-            let Ok(in_buf): Result<IMFMediaBuffer, _> = MFCreateMemoryBuffer(annex_b.len() as u32)
-            else {
+            let Ok(len) = u32::try_from(annex_b.len()) else {
+                return false;
+            };
+            let Ok(in_buf) = MFCreateMemoryBuffer(len) else {
                 return false;
             };
             let mut ptr: *mut u8 = std::ptr::null_mut();
-            if in_buf.Lock(&mut ptr, None, None).is_ok() && !ptr.is_null() {
-                std::ptr::copy_nonoverlapping(annex_b.as_ptr(), ptr, annex_b.len());
-                let _ = in_buf.Unlock();
-                let _ = in_buf.SetCurrentLength(annex_b.len() as u32);
+            if in_buf.Lock(&mut ptr, None, None).is_err() {
+                return false;
             }
-            let Ok(in_sample): Result<IMFSample, _> = MFCreateSample() else {
+            if ptr.is_null() {
+                let _ = in_buf.Unlock();
+                return false;
+            }
+            std::ptr::copy_nonoverlapping(annex_b.as_ptr(), ptr, annex_b.len());
+            if in_buf.Unlock().is_err() || in_buf.SetCurrentLength(len).is_err() {
+                return false;
+            }
+            let Ok(in_sample) = MFCreateSample() else {
                 return false;
             };
             let _ = in_sample.AddBuffer(&in_buf);
@@ -157,8 +203,7 @@ impl WindowsMfDecoder {
                 let out_sample = if !provides_samples {
                     let alloc_size = stream_info
                         .cbSize
-                        .max(self.out_width * self.out_height * 3 / 2)
-                        .max(1080 * 2400 * 3 / 2);
+                        .max(self.layout.as_ref().map_or(0, MfLayout::buffer_size));
                     let Ok(buf) = MFCreateMemoryBuffer(alloc_size) else {
                         break;
                     };
@@ -187,7 +232,9 @@ impl WindowsMfDecoder {
 
                 if let Err(err) = res {
                     if err.code() == MF_E_TRANSFORM_STREAM_CHANGE {
-                        let _ = self.negotiate_output_type();
+                        if self.negotiate_output_type().is_none() {
+                            return false;
+                        }
                         continue;
                     }
                     if err.code() == MF_E_TRANSFORM_NEED_MORE_INPUT {
@@ -197,43 +244,13 @@ impl WindowsMfDecoder {
                 }
 
                 if let Some(sample) = sample_opt.filter(|_| emit_yuv) {
-                    if let Ok(contig) = sample.ConvertToContiguousBuffer() {
-                        let mut raw_ptr: *mut u8 = std::ptr::null_mut();
-                        let mut cur_len: u32 = 0;
-                        if contig.Lock(&mut raw_ptr, None, Some(&mut cur_len)).is_ok()
-                            && !raw_ptr.is_null()
-                        {
-                            let w = (self.out_width & !1) as usize;
-                            let h = (self.out_height & !1) as usize;
-                            let expected = w * h * 3 / 2;
-                            if w > 0 && h > 0 && (cur_len as usize) >= expected {
-                                let slice = std::slice::from_raw_parts(raw_ptr, expected);
-                                let y_plane = slice[0..w * h].to_vec();
-                                let cw = w / 2;
-                                let ch = h / 2;
-                                let mut u_plane = vec![0u8; cw * ch];
-                                let mut v_plane = vec![0u8; cw * ch];
-                                if self.out_is_nv12 {
-                                    let uv = &slice[w * h..expected];
-                                    for i in 0..(cw * ch) {
-                                        u_plane[i] = uv[i * 2];
-                                        v_plane[i] = uv[i * 2 + 1];
-                                    }
-                                } else {
-                                    u_plane.copy_from_slice(&slice[w * h..w * h + cw * ch]);
-                                    v_plane.copy_from_slice(&slice[w * h + cw * ch..expected]);
-                                }
-                                out.push(DecodedYuvFrame {
-                                    width: w as u32,
-                                    height: h as u32,
-                                    y_plane,
-                                    u_plane,
-                                    v_plane,
-                                });
-                            }
-                            let _ = contig.Unlock();
-                        }
-                    }
+                    let Some(layout) = &self.layout else {
+                        return false;
+                    };
+                    let Some(frame) = copy_sample(&sample, layout) else {
+                        return false;
+                    };
+                    out.push(frame);
                 }
             }
             true

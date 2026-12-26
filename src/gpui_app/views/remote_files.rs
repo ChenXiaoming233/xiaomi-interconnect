@@ -10,7 +10,7 @@ use gpui::{
 use crate::application_api::{DeviceInfo, RemoteFileCategory};
 use crate::gpui_app::components::{
     reset_scroll, ui_button, ui_icon_button, ui_segmented_control, virtual_scroll_list_parts,
-    ButtonSize, ButtonVariant, SegmentedOption, SegmentedSize, FONT_CAPTION,
+    ButtonSize, ButtonVariant, SegmentedOption, SegmentedSize, FONT_CAPTION, RADIUS_CARD_SM,
 };
 use crate::gpui_app::store::{ConfirmGuard, ViewServices};
 use crate::gpui_app::text_input::{TextInput, TextInputEvent};
@@ -22,6 +22,7 @@ use gpui::{App, Entity, PathPromptOptions, Render, Window};
 use std::path::PathBuf;
 
 mod actions;
+mod connection;
 mod name_editor;
 mod row;
 mod toolbar;
@@ -393,12 +394,13 @@ impl RemoteFilesView {
             })
             .unwrap_or_else(|| "选择手机设备".to_string());
 
-        let smb_ready = active_state
+        let smb_ready = active_state.as_ref().is_some_and(connection::ready);
+        let waiting_confirmation = active_state
             .as_ref()
-            .is_some_and(|s| s.mount_ready || s.auth_status == "authorized");
-        let is_connecting = active_state
-            .as_ref()
-            .is_some_and(|s| s.auth_status == "connecting");
+            .is_some_and(|s| s.auth_status == "waiting_phone_confirm");
+        let connection_hint = active_state.as_ref().and_then(|s| s.last_error.as_deref());
+        let is_connecting = active_state.as_ref().is_some_and(connection::pending);
+        let retry = !is_connecting && connection_hint.is_some();
         let has_indexed_files = active_state
             .as_ref()
             .is_some_and(|s| s.indexed_file_count > 0);
@@ -433,16 +435,32 @@ impl RemoteFilesView {
                 row.child(
                     ui_button(
                         "rf-connect-auth-btn",
-                        if is_connecting { "连接中" } else { "连接" },
+                        if waiting_confirmation {
+                            "待确认"
+                        } else if is_connecting {
+                            "连接中"
+                        } else if retry {
+                            "重试"
+                        } else {
+                            "连接"
+                        },
                         ButtonVariant::AccentTint,
                         ButtonSize::Md,
                         palette,
                     )
+                    .debug_selector(move || (if retry { "rf-retry" } else { "rf-connect" }).into())
                     .rounded_full()
-                    .when(is_connecting, |button| button.opacity(0.82))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.connect_remote_file_device(dev_id_for_connect.clone(), cx);
-                    })),
+                    .when(is_connecting || self.remote_file_loading, |button| {
+                        button.opacity(0.82)
+                    })
+                    .when(
+                        !self.remote_file_loading && !waiting_confirmation,
+                        |button| {
+                            button.on_click(cx.listener(move |this, _, _, cx| {
+                                this.connect_remote_file_device(dev_id_for_connect.clone(), cx);
+                            }))
+                        },
+                    ),
                 )
             })
             .child(
@@ -576,6 +594,30 @@ impl RemoteFilesView {
             })
             .child(connection);
         page.child(filters)
+            .when_some(connection_hint.filter(|_| entry_count > 0), |page, hint| {
+                page.child(
+                    div()
+                        .debug_selector(|| "rf-connection-hint".into())
+                        .flex_shrink_0()
+                        .mx(layout.inset)
+                        .mb_3()
+                        .px_3()
+                        .py_2()
+                        .rounded(px(RADIUS_CARD_SM))
+                        .bg(if waiting_confirmation {
+                            palette.accent_bg
+                        } else {
+                            palette.warning_bg
+                        })
+                        .text_color(palette.text_primary)
+                        .text_size(px(FONT_CAPTION))
+                        .child(if waiting_confirmation {
+                            hint.to_string()
+                        } else {
+                            format!("{hint}。当前列表可能已过期。")
+                        }),
+                )
+            })
             // 整个文件列表都可接收外部文件拖入。
             .child(
                 PageLayout::body()
@@ -611,14 +653,9 @@ impl RemoteFilesView {
                                     palette,
                                 )
                             } else {
-                                let subtitle = if let Some(err) =
-                                    active_state.as_ref().and_then(|s| s.last_error.as_deref())
-                                {
-                                    err.to_string()
-                                } else if active_state
-                                    .as_ref()
-                                    .is_some_and(|s| s.auth_status == "connecting")
-                                {
+                                let subtitle = if let Some(hint) = connection_hint {
+                                    hint.to_string()
+                                } else if is_connecting {
                                     "正在连接手机文件服务并同步目录索引…".to_string()
                                 } else if smb_ready || has_indexed_files {
                                     "可将本机文件直接拖拽到此处上传".to_string()
@@ -627,7 +664,13 @@ impl RemoteFilesView {
                                 };
                                 PageLayout::empty_state(
                                     SidebarNavItem::RemoteFiles,
-                                    "暂无文件",
+                                    if waiting_confirmation {
+                                        "等待手机确认"
+                                    } else if retry {
+                                        "无法读取手机目录"
+                                    } else {
+                                        "暂无文件"
+                                    },
                                     subtitle,
                                     palette,
                                 )

@@ -47,7 +47,7 @@ impl RemoteFilesView {
             let (states_res, entries_res) = cx
                 .background_executor()
                 .spawn(async move {
-                    let states = client.remote_file().status().await;
+                    let mut states = client.remote_file().status().await;
                     let entries = if target_dev.is_empty() {
                         Ok((path, Vec::new()))
                     } else if let Some(c) = cat {
@@ -58,6 +58,19 @@ impl RemoteFilesView {
                     } else {
                         client.remote_file().list(&target_dev, &path).await
                     };
+                    // 多设备时 status 可能优先连接其他设备，而 list 才启动目标设备的连接。
+                    if cat.is_none()
+                        && states.as_ref().is_ok_and(|list| {
+                            list.iter().any(|s| {
+                                s.device_id.eq_ignore_ascii_case(&target_dev)
+                                    && s.auth_status == "idle"
+                            })
+                        })
+                    {
+                        if let Ok(snapshot) = client.remote_file().status_snapshot().await {
+                            states = Ok(snapshot);
+                        }
+                    }
                     (states, entries)
                 })
                 .await;
@@ -68,6 +81,7 @@ impl RemoteFilesView {
                 if let Ok(states) = states_res {
                     this.remote_file_states = states;
                 }
+                this.watch_connection(cx);
                 if let Ok((resolved_path, entries)) = entries_res {
                     if this.remote_file_category.is_none() {
                         this.remote_file_current_path = resolved_path;
@@ -104,11 +118,10 @@ impl RemoteFilesView {
                 .background_executor()
                 .spawn(async move {
                     let states = client_clone.remote_file().connect(&dev_clone).await;
-                    let refreshed = if states.is_err() {
-                        client_clone.remote_file().status().await.ok()
-                    } else {
-                        None
-                    };
+                    if states.is_err() {
+                        let snapshot = client_clone.remote_file().status_snapshot().await.ok();
+                        return (states, snapshot, None);
+                    }
                     let entries = if let Some(c) = cat {
                         client_clone
                             .remote_file()
@@ -120,7 +133,7 @@ impl RemoteFilesView {
                             .list(&dev_clone, &path_clone)
                             .await
                     };
-                    (states, refreshed, entries)
+                    (states, None, entries.ok())
                 })
                 .await;
             let mut need_follow_up = false;
@@ -133,7 +146,15 @@ impl RemoteFilesView {
                         if let Some(states) = refreshed_states {
                             this.remote_file_states = states;
                         }
-                        this.report_error("连接远程文件", error, cx);
+                        this.watch_connection(cx);
+                        if this.remote_file_states.iter().any(|s| {
+                            s.device_id.eq_ignore_ascii_case(&device_id)
+                                && s.auth_status == "waiting_phone_confirm"
+                        }) {
+                            this.show_toast("请在手机上确认文件访问请求", cx);
+                        } else {
+                            this.report_error("连接远程文件", error, cx);
+                        }
                         cx.notify();
                         return;
                     }
@@ -142,16 +163,18 @@ impl RemoteFilesView {
                             .iter()
                             .find(|s| s.device_id.eq_ignore_ascii_case(&device_id))
                             .is_some_and(|s| {
-                                s.storage_info.is_empty()
+                                !connection::pending(s)
+                                    && s.storage_info.is_empty()
                                     && s.indexed_file_count == 0
                                     && !s.mount_ready
                                     && s.last_error.is_none()
                             });
                         this.remote_file_states = states;
+                        this.watch_connection(cx);
                         msg
                     }
                 };
-                if let Ok((resolved_path, entries)) = entries_res {
+                if let Some((resolved_path, entries)) = entries_res {
                     if this.remote_file_category.is_none() {
                         this.remote_file_current_path = resolved_path;
                     }
@@ -172,7 +195,7 @@ impl RemoteFilesView {
                     let (poll_states, poll_entries) = cx
                         .background_executor()
                         .spawn(async move {
-                            let states = client_poll.remote_file().status().await;
+                            let states = client_poll.remote_file().status_snapshot().await;
                             let entries = if let Some(c) = cat {
                                 client_poll
                                     .remote_file()
@@ -311,6 +334,7 @@ impl RemoteFilesView {
                 if let Ok(entries) = res {
                     this.remote_file_entries = Arc::new(entries);
                 }
+                this.watch_connection(cx);
                 cx.notify();
             });
         })

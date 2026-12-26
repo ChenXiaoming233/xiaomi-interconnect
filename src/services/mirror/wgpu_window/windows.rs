@@ -1,22 +1,25 @@
 //! Win32 原生窗口及消息循环。
 
-use super::geometry::compute_window_size_for_aspect;
+mod frame;
+
 use super::input::{ChromeAction, MirrorInputHandler};
 use super::renderer::WgpuMirrorRenderer;
 use super::session_control::{query_protocol_video_aspect, MirrorWindowBackend};
+use super::windows_scroll::WheelScroll;
 use super::{notify_mirror_window_closed_backend, LatestFrameMailbox};
 use crate::services::mirror::protocol::command_type;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::warn;
 
 #[cfg(target_os = "windows")]
 struct Win32WindowState {
     renderer: WgpuMirrorRenderer,
     input: MirrorInputHandler,
+    wheel: WheelScroll,
     alive: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
 }
@@ -28,13 +31,14 @@ unsafe extern "system" fn mirror_wnd_proc(
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
 ) -> windows::Win32::Foundation::LRESULT {
-    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-    use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+    use windows::Win32::Foundation::{LRESULT, POINT};
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
     use windows::Win32::UI::WindowsAndMessaging::{
-        DefWindowProcW, GetWindowLongPtrW, PostMessageW, SetWindowPos, ShowWindow, GWLP_USERDATA,
-        HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SW_MINIMIZE, WM_CLOSE,
-        WM_DESTROY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-        WM_NCLBUTTONDOWN, WM_RBUTTONDOWN, WM_SIZE,
+        DefWindowProcW, GetWindowLongPtrW, IsZoomed, SetWindowPos, ShowWindow, GWLP_USERDATA,
+        HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+        WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_ENTERSIZEMOVE, WM_KILLFOCUS, WM_LBUTTONDOWN,
+        WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_SIZE,
     };
 
     let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Win32WindowState };
@@ -43,13 +47,21 @@ unsafe extern "system" fn mirror_wnd_proc(
     }
     let state = unsafe { &mut *state_ptr };
 
-    let x = ((lparam.0 & 0xFFFF) as i16) as f32;
-    let y = (((lparam.0 >> 16) & 0xFFFF) as i16) as f32;
+    let mut point = POINT {
+        x: lparam.0 as i16 as i32,
+        y: (lparam.0 >> 16) as i16 as i32,
+    };
+    // Microsoft Learn 的 WM_MOUSEWHEEL 契约使用屏幕坐标，其余客户区鼠标消息已是本地坐标。
+    if msg == WM_MOUSEWHEEL && !unsafe { ScreenToClient(hwnd, &mut point) }.as_bool() {
+        return LRESULT(0);
+    }
+    let (x, y) = (point.x as f32, point.y as f32);
     let win_w = state.renderer.surface_config.width as f32;
     let win_h = state.renderer.surface_config.height as f32;
 
     match msg {
         WM_SIZE => {
+            state.wheel.finish(&state.input.control);
             let nw = (lparam.0 & 0xFFFF) as u32;
             let nh = ((lparam.0 >> 16) & 0xFFFF) as u32;
             if nw > 0 && nh > 0 {
@@ -66,24 +78,49 @@ unsafe extern "system" fn mirror_wnd_proc(
             }
             LRESULT(0)
         }
-        WM_LBUTTONDOWN => {
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_MOUSEWHEEL => {
             let rect = state.renderer.compute_video_rect();
-            match state.input.on_left_down(x, y, win_w, win_h, rect) {
-                ChromeAction::StartWindowDrag => unsafe {
-                    let _ = ReleaseCapture();
-                    let _ = PostMessageW(
-                        Some(hwnd),
-                        WM_NCLBUTTONDOWN,
-                        WPARAM(HTCAPTION as usize),
-                        LPARAM(0),
+            let hit = state.input.windows_target(
+                x,
+                y,
+                [win_w, win_h],
+                rect,
+                state.renderer.last_corner_radii,
+            );
+            if msg == WM_MOUSEWHEEL {
+                if hit == -1 && unsafe { GetCapture() } != hwnd {
+                    state.wheel.push(
+                        (wparam.0 >> 16) as i16,
+                        [x, y],
+                        rect,
+                        Instant::now(),
+                        &state.input.control,
                     );
-                },
-                ChromeAction::Redraw => {
-                    state.renderer.pressed_id = state.input.pressed_id;
-                    state.renderer.render_frame();
                 }
-                _ => {}
+                return LRESULT(0);
             }
+            state.wheel.finish(&state.input.control);
+            if msg != WM_LBUTTONDOWN {
+                if hit == -1 {
+                    let command = if msg == WM_RBUTTONDOWN {
+                        command_type::BACK
+                    } else {
+                        command_type::HOME
+                    };
+                    state.input.control.send_android_command(command);
+                }
+                return LRESULT(0);
+            }
+            let action = state.input.on_target_down(hit, x, y, rect);
+            if action == ChromeAction::StartWindowDrag {
+                frame::start_drag(hwnd, point);
+                return LRESULT(0);
+            }
+            if action == ChromeAction::Redraw {
+                state.renderer.pressed_id = state.input.pressed_id;
+                state.renderer.render_frame();
+            }
+            let _ = unsafe { SetCapture(hwnd) };
             LRESULT(0)
         }
         WM_LBUTTONUP => {
@@ -98,6 +135,14 @@ unsafe extern "system" fn mirror_wnd_proc(
                 ChromeAction::MinimizeWindow => unsafe {
                     let _ = ShowWindow(hwnd, SW_MINIMIZE);
                 },
+                ChromeAction::ToggleZoom => unsafe {
+                    let cmd = if IsZoomed(hwnd).as_bool() {
+                        SW_RESTORE
+                    } else {
+                        SW_MAXIMIZE
+                    };
+                    let _ = ShowWindow(hwnd, cmd);
+                },
                 ChromeAction::TogglePin => unsafe {
                     state.renderer.is_pinned = !state.renderer.is_pinned;
                     let z_order = if state.renderer.is_pinned {
@@ -105,31 +150,32 @@ unsafe extern "system" fn mirror_wnd_proc(
                     } else {
                         HWND_NOTOPMOST
                     };
-                    let _ = SetWindowPos(hwnd, Some(z_order), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
                     state.renderer.render_frame();
+                    let _ = SetWindowPos(hwnd, Some(z_order), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
                 },
                 ChromeAction::Redraw => {
                     state.renderer.render_frame();
                 }
                 _ => {}
             }
+            // ReleaseCapture 会同步重入 WM_CAPTURECHANGED，先完成本次状态更新。
+            if unsafe { GetCapture() } == hwnd {
+                let _ = unsafe { ReleaseCapture() };
+            }
             LRESULT(0)
         }
-        WM_RBUTTONDOWN => {
-            state.input.control.send_android_command(command_type::BACK);
-            LRESULT(0)
-        }
-        WM_MBUTTONDOWN => {
-            state.input.control.send_android_command(command_type::HOME);
-            LRESULT(0)
-        }
-        WM_MOUSEWHEEL => {
-            let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
-            let rect = state.renderer.compute_video_rect();
-            state.input.control.send_scroll_swipe(x, y, delta > 0, rect);
-            LRESULT(0)
+        WM_CAPTURECHANGED | WM_KILLFOCUS | WM_ENTERSIZEMOVE => {
+            state.wheel.finish(&state.input.control);
+            if msg == WM_CAPTURECHANGED {
+                state
+                    .input
+                    .cancel_press(state.renderer.compute_video_rect());
+                state.renderer.pressed_id = state.input.pressed_id;
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_CLOSE | WM_DESTROY => {
+            state.wheel.finish(&state.input.control);
             state.alive.store(false, Ordering::Release);
             state.stop_flag.store(true, Ordering::Release);
             LRESULT(0)
@@ -153,12 +199,13 @@ pub(super) fn run_platform_wgpu_window(
     };
     use std::num::NonZeroIsize;
     use windows::core::PCWSTR;
+    use windows::Win32::Foundation::RECT;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, DispatchMessageW, LoadImageW, PeekMessageW,
-        RegisterClassW, SetWindowLongPtrW, ShowWindow, TranslateMessage, CW_USEDEFAULT,
-        GWLP_USERDATA, HICON, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, MSG, PM_REMOVE, SW_SHOW,
-        WINDOW_EX_STYLE, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        CreateWindowExW, DestroyWindow, DispatchMessageW, GetClientRect, LoadCursorW, LoadImageW,
+        PeekMessageW, RegisterClassW, SetWindowLongPtrW, ShowWindow, TranslateMessage,
+        GWLP_USERDATA, HICON, IDC_ARROW, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, MSG, PM_REMOVE,
+        SW_SHOW, WINDOW_EX_STYLE, WNDCLASSW,
     };
 
     unsafe {
@@ -186,24 +233,26 @@ pub(super) fn run_platform_wgpu_window(
         let wc = WNDCLASSW {
             lpfnWndProc: Some(mirror_wnd_proc),
             hIcon: app_icon,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             hInstance: hinstance.into(),
             lpszClassName: PCWSTR(class_name.as_ptr()),
             ..Default::default()
         };
         let _ = RegisterClassW(&wc);
 
-        let initial_aspect = query_protocol_video_aspect(&context, &source_ip).unwrap_or(9.0 / 20.0);
-        let (init_w, init_h) = compute_window_size_for_aspect(1920, 1080, initial_aspect, 1.0);
+        let initial_aspect =
+            query_protocol_video_aspect(&context, &source_ip).unwrap_or(9.0 / 20.0);
+        let (left, top, width, height) = frame::initial_bounds(initial_aspect);
         let title_wide: Vec<u16> = format!("{title}\0").encode_utf16().collect();
         let hwnd = match CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             PCWSTR(class_name.as_ptr()),
             PCWSTR(title_wide.as_ptr()),
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            (init_w + 16) as i32,
-            (init_h + 39) as i32,
+            frame::style(),
+            left,
+            top,
+            width,
+            height,
             None,
             None,
             Some(hinstance.into()),
@@ -218,6 +267,13 @@ pub(super) fn run_platform_wgpu_window(
 
         let _ = ShowWindow(hwnd, SW_SHOW);
 
+        let mut client = RECT::default();
+        if GetClientRect(hwnd, &mut client).is_err() || client.right <= 0 || client.bottom <= 0 {
+            let _ = DestroyWindow(hwnd);
+            let _ = ready_tx.send(false);
+            return;
+        }
+        let (init_w, init_h) = (client.right as u32, client.bottom as u32);
         let Some(hwnd_nz) = NonZeroIsize::new(hwnd.0 as isize) else {
             let _ = DestroyWindow(hwnd);
             let _ = ready_tx.send(false);
@@ -246,6 +302,7 @@ pub(super) fn run_platform_wgpu_window(
         let mut state = Box::new(Win32WindowState {
             renderer,
             input: MirrorInputHandler::new(source_ip.clone(), context.clone()),
+            wheel: WheelScroll::default(),
             alive: alive.clone(),
             stop_flag: stop_flag.clone(),
         });
@@ -267,6 +324,7 @@ pub(super) fn run_platform_wgpu_window(
                 DispatchMessageW(&msg);
             }
 
+            state.wheel.tick(Instant::now(), &state.input.control);
             let mut needs_redraw = false;
             if state.input.tick_animation() {
                 state.renderer.chrome_anim = state.input.chrome_anim;
@@ -289,9 +347,8 @@ pub(super) fn run_platform_wgpu_window(
             }
             if (state.renderer.video_aspect - last_window_aspect).abs() > 0.06 {
                 last_window_aspect = state.renderer.video_aspect;
-                let (nw, nh) =
-                    compute_window_size_for_aspect(1920, 1080, state.renderer.video_aspect, 1.0);
-                state.renderer.resize(nw, nh);
+                state.wheel.finish(&state.input.control);
+                frame::resize_for_aspect(hwnd, last_window_aspect);
                 needs_redraw = true;
             }
             if needs_redraw {
@@ -301,6 +358,7 @@ pub(super) fn run_platform_wgpu_window(
             }
         }
 
+        state.wheel.finish(&state.input.control);
         alive.store(false, Ordering::Release);
         stop_flag.store(true, Ordering::Release);
         notify_mirror_window_closed_backend(&context, &source_ip, &stop_flag);

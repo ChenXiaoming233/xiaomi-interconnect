@@ -32,6 +32,8 @@ pub(crate) use session_control::{
 };
 #[cfg(target_os = "windows")]
 mod windows;
+#[cfg(any(target_os = "windows", test))]
+mod windows_scroll;
 #[cfg(target_os = "windows")]
 use self::windows::run_platform_wgpu_window;
 #[cfg(test)]
@@ -601,7 +603,7 @@ mod tests {
         );
 
         let bar_h = chrome_bar_height_for_window(lh as f32);
-        let avail_w = (lw as f32) - 4.0;
+        let avail_w = (lw as f32) - 2.0 * super::geometry::video_side_inset();
         let avail_h = (lh as f32) - bar_h * 2.0;
         let canvas_aspect = avail_w / avail_h;
         assert!(
@@ -629,7 +631,7 @@ mod tests {
                 let phys_h = (win_h_pt as f32) * backing_scale;
                 let top_h = titlebar_pt * backing_scale;
                 let bar_h = chrome_bar_height_for_window(phys_h);
-                let avail_w = phys_w - 4.0;
+                let avail_w = phys_w - 2.0 * super::geometry::video_side_inset();
                 let avail_h = phys_h - top_h - bar_h;
                 let canvas_aspect = avail_w / avail_h;
                 assert!(

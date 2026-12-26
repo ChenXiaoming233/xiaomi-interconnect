@@ -556,6 +556,16 @@ mod tests {
             "device_not_supported"
         );
 
+        // 只读跟进不注册尚未建连的平板，也不返回已登记但不支持远程文件的设备。
+        let service = &runtime.plugin_host.remote_file;
+        service.register_peer("AA000001", "示例手机", "");
+        service.register_peer("AA000003", "示例电视", "");
+        let before = runtime.remote_file_status_snapshot();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].device_id, "AA000001");
+        assert_eq!(before[0].auth_status, "idle");
+        assert_eq!(service.device_states().len(), 2);
+
         // remote_file.status 只包含手机与平板，不包含 PC 与电视。
         let rf_ids: Vec<String> = runtime
             .remote_file_status()

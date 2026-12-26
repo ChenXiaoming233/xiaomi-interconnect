@@ -1,10 +1,14 @@
-//! 全平台安装形态探测、最佳资产匹配、原地原子替换与重启拉起逻辑。
+//! 全平台安装形态探测、更新包匹配、原地原子替换与重启拉起逻辑。
+
+#[cfg(any(target_os = "linux", test))]
+mod linux;
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
-use super::{ApplyAction, InstallCapability, StagedUpdateMeta, UpdateAssetSpec, UpdateManifest};
+use super::fetch::classify_asset_name;
+use super::{ApplyAction, InstallCapability, StagedUpdateMeta, UpdateAssetSpec};
 
 /// 当前运行进程所处的安装形态。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,16 +50,39 @@ impl PlatformInstallMode {
         }
     }
 
-    /// 返回优先匹配的资产格式列表（按优先级从高到低）。
-    pub fn preferred_asset_kinds(&self) -> &'static [&'static str] {
+    /// 原地更新必须匹配安装器实际读取的格式，不能仅凭平台相同回退到其他包。
+    fn compatible_kinds(&self) -> &'static [&'static str] {
         match self {
-            Self::MacOsAppBundle { .. } => &["zip", "dmg"],
+            Self::MacOsAppBundle { .. }
+            | Self::WindowsPortableExe { .. }
+            | Self::WindowsManualZip => &["zip"],
             Self::MacOsManualDmg => &["dmg", "zip"],
-            Self::WindowsPortableExe { .. } | Self::WindowsManualZip => &["zip"],
-            Self::LinuxAppImage { .. } => &["appimage", "tar.gz"],
-            Self::LinuxUserTarball { .. } => &["tar.gz", "appimage"],
-            Self::LinuxSystemDeb => &["deb", "tar.gz", "appimage"],
+            Self::LinuxAppImage { .. } => &["appimage"],
+            Self::LinuxUserTarball { .. } => &["tar.gz"],
+            Self::LinuxSystemDeb => &["deb"],
         }
+    }
+
+    /// 暂存元数据不含独立的平台和格式字段，按与发布清单相同的文件名规则校验。
+    pub(crate) fn accepts_asset(&self, platform: &str, name: &str) -> bool {
+        classify_asset_name(name).is_some_and(|(target, kind)| {
+            target == platform && self.compatible_kinds().contains(&kind)
+        })
+    }
+
+    /// 清单声明与文件名必须一致。没有兼容格式时由设置页引导用户手动安装。
+    pub(crate) fn select_best_asset<'a>(
+        &self,
+        platform: &str,
+        assets: &'a [UpdateAssetSpec],
+    ) -> Option<&'a UpdateAssetSpec> {
+        self.compatible_kinds().iter().find_map(|&kind| {
+            assets.iter().find(|asset| {
+                asset.platform == platform
+                    && asset.kind == kind
+                    && classify_asset_name(&asset.name) == Some((platform, kind))
+            })
+        })
     }
 
     /// 为系统受管安装包生成可选终端安装命令提示（例如 Linux `.deb`）。
@@ -168,8 +195,8 @@ pub fn detect_install_mode() -> PlatformInstallMode {
                     || raw.starts_with("/usr/")
                     || raw.starts_with("/bin")
                     || raw.starts_with("/sbin");
-                let looks_like_user_bundle = install_dir.join("uninstall.sh").is_file()
-                    || raw.contains("/.local/opt/");
+                let looks_like_user_bundle =
+                    install_dir.join("uninstall.sh").is_file() || raw.contains("/.local/opt/");
                 if !is_system_dir
                     && looks_like_user_bundle
                     && is_dir_writable(&install_dir)
@@ -205,24 +232,6 @@ fn find_macos_app_bundle(exe: &Path) -> Option<PathBuf> {
     } else {
         None
     }
-}
-
-/// 在远端清单中为当前平台与安装形态挑选最匹配的产物。
-pub fn select_best_asset<'a>(
-    manifest: &'a UpdateManifest,
-    mode: &PlatformInstallMode,
-) -> Option<&'a UpdateAssetSpec> {
-    let platform = detect_platform_target();
-    for kind in mode.preferred_asset_kinds() {
-        if let Some(found) = manifest
-            .assets
-            .iter()
-            .find(|a| a.platform == platform && a.kind == *kind)
-        {
-            return Some(found);
-        }
-    }
-    manifest.assets.iter().find(|a| a.platform == platform)
 }
 
 /// 应用已下载并通过 `SHA-256` 校验的暂存更新包，或调用系统打开安装包。
@@ -282,7 +291,13 @@ pub fn prepare_apply_or_open(
         PlatformInstallMode::LinuxUserTarball { install_dir } => {
             #[cfg(target_os = "linux")]
             {
-                apply_linux_tarball_update(staged_path, install_dir, reopen_ui, custom_data_dir)
+                apply_linux_tarball_update(
+                    staged_path,
+                    install_dir,
+                    detect_platform_target(),
+                    reopen_ui,
+                    custom_data_dir,
+                )
             }
             #[cfg(not(target_os = "linux"))]
             {
@@ -302,9 +317,7 @@ fn apply_macos_bundle_update(
 ) -> Result<ApplyAction> {
     use std::process::{Command, Stdio};
 
-    let staging_root = staged_zip
-        .parent()
-        .context("无法解析更新暂存目录")?;
+    let staging_root = staged_zip.parent().context("无法解析更新暂存目录")?;
     let unpack_dir = staging_root.join(format!("unpacked-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&unpack_dir);
     std::fs::create_dir_all(&unpack_dir).context("创建 macOS 解压目录失败")?;
@@ -434,7 +447,9 @@ fn apply_windows_portable_update(
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    let exe_dir = exe_path.parent().context("无法解析 Windows 可执行文件目录")?;
+    let exe_dir = exe_path
+        .parent()
+        .context("无法解析 Windows 可执行文件目录")?;
     let new_exe = exe_dir.join("xiaomi_interconnect.exe.new");
     let old_exe = exe_dir.join("xiaomi_interconnect.exe.old");
     let _ = std::fs::remove_file(&new_exe);
@@ -486,34 +501,9 @@ fn apply_linux_appimage_update(
     reopen_ui: bool,
     custom_data_dir: Option<&Path>,
 ) -> Result<ApplyAction> {
-    use std::io::Read;
-    use std::os::unix::fs::PermissionsExt;
     use std::process::{Command, Stdio};
 
-    let mut magic = [0u8; 4];
-    std::fs::File::open(staged_file)?.read_exact(&mut magic)?;
-    if &magic != b"\x7fELF" {
-        bail!("下载的 AppImage 不是有效的 Linux ELF 可执行文件");
-    }
-
-    let parent = target_appimage
-        .parent()
-        .context("无法解析 AppImage 所在目录")?;
-    let tmp_target = parent.join(format!(
-        ".{}.new-{}",
-        target_appimage
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("xiaomi-interconnect.AppImage"),
-        std::process::id()
-    ));
-    std::fs::copy(staged_file, &tmp_target).context("复制新 AppImage 到目标目录失败")?;
-    std::fs::set_permissions(&tmp_target, std::fs::Permissions::from_mode(0o755))
-        .context("赋予新 AppImage 执行权限失败")?;
-    if let Err(err) = std::fs::rename(&tmp_target, target_appimage) {
-        let _ = std::fs::remove_file(&tmp_target);
-        bail!("原子替换 AppImage 失败: {err}");
-    }
+    linux::replace_appimage(staged_file, target_appimage, detect_platform_target())?;
 
     let mut cmd = Command::new(target_appimage);
     cmd.arg("--after-update");
@@ -532,20 +522,18 @@ fn apply_linux_appimage_update(
     Ok(ApplyAction::RestartScheduled)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 fn apply_linux_tarball_update(
     staged_tarball: &Path,
     install_dir: &Path,
+    platform: &str,
     reopen_ui: bool,
     custom_data_dir: Option<&Path>,
 ) -> Result<ApplyAction> {
-    use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
     use std::process::{Command, Stdio};
 
-    let staging_root = staged_tarball
-        .parent()
-        .context("无法解析更新暂存目录")?;
+    let staging_root = staged_tarball.parent().context("无法解析更新暂存目录")?;
     let unpack_dir = staging_root.join(format!("unpacked-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&unpack_dir);
     std::fs::create_dir_all(&unpack_dir).context("创建 Linux 解压目录失败")?;
@@ -577,11 +565,9 @@ fn apply_linux_tarball_update(
     };
 
     let bin_src = bundle_src.join("xiaomi_interconnect");
-    let mut magic = [0u8; 4];
-    std::fs::File::open(&bin_src)?.read_exact(&mut magic)?;
-    if &magic != b"\x7fELF" {
+    if let Err(err) = linux::verify_elf(&bin_src, platform) {
         let _ = std::fs::remove_dir_all(&unpack_dir);
-        bail!("归档内的 xiaomi_interconnect 不是有效的 Linux ELF 可执行文件");
+        return Err(err.context("归档内的主程序与当前平台不兼容"));
     }
     std::fs::set_permissions(&bin_src, std::fs::Permissions::from_mode(0o755))?;
 
@@ -679,29 +665,4 @@ pub fn cleanup_after_update(data_dir: &Path, current_build_id: &str) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn finds_macos_bundle_root_from_executable_path() {
-        let exe = Path::new("/Applications/XiaomiInterconnect.app/Contents/MacOS/xiaomi_interconnect");
-        assert_eq!(
-            find_macos_app_bundle(exe),
-            Some(PathBuf::from("/Applications/XiaomiInterconnect.app"))
-        );
-        assert_eq!(
-            find_macos_app_bundle(Path::new("/tmp/target/debug/xiaomi_interconnect")),
-            None
-        );
-    }
-
-    #[test]
-    fn deb_mode_generates_dpkg_command_hint() {
-        let mode = PlatformInstallMode::LinuxSystemDeb;
-        let hint = mode.install_command_hint(Path::new("/tmp/xiaomi-interconnect-0.2.0.deb"));
-        assert_eq!(
-            hint.as_deref(),
-            Some("sudo dpkg -i \"/tmp/xiaomi-interconnect-0.2.0.deb\"")
-        );
-    }
-}
+mod tests;

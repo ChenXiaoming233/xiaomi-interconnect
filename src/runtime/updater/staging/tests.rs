@@ -1,5 +1,11 @@
 use super::*;
-use crate::host::updater::{InstallCapability, UpdateAvailabilityKind, UpdateChannel};
+use crate::host::updater::fetch::FetchOutcome;
+use crate::host::updater::version::BuildIdentity;
+use crate::host::updater::{
+    InstallCapability, UpdateAssetSpec, UpdateAvailabilityKind, UpdateChannel, UpdateManifest,
+    UpdaterView,
+};
+use crate::runtime::updater::RuntimeUpdater;
 
 fn stage(data_dir: &Path, suffix: &str) -> StagedUpdateMeta {
     let name = format!("xiaomi-interconnect-1.2.3-{suffix}");
@@ -98,4 +104,121 @@ fn modified_payload_returns_to_download_and_cannot_be_restored() {
         UpdaterPhase::Available(meta.target)
     );
     assert!(restore(dir, "installed", "linux-arm64", &mode).is_none());
+}
+
+fn open_updater(dir: &Path) -> RuntimeUpdater {
+    RuntimeUpdater::from_installation(
+        dir,
+        BuildIdentity::parse("1.2.2", "1.2.2+abcdef000000.20250101000000"),
+        "linux-arm64",
+        PlatformInstallMode::LinuxUserTarball {
+            install_dir: dir.join("fixture"),
+        },
+    )
+}
+
+fn staged_release(dir: &Path) -> (RuntimeUpdater, UpdateManifest) {
+    let target = stage(dir, "linux-arm64.tar.gz").target;
+    let updater = open_updater(dir);
+    assert!(matches!(
+        updater.inner.lock().unwrap().phase,
+        UpdaterPhase::ReadyToInstall { .. }
+    ));
+    let manifest = UpdateManifest {
+        schema_version: 1,
+        channel: target.channel,
+        base_version: target.base_version,
+        release_version: target.release_version,
+        tag: "v1.2.3".into(),
+        build_id: target.build_id,
+        git_sha: target.git_sha,
+        published_at_utc: target.published_at,
+        html_url: target.html_url,
+        notes_markdown: String::new(),
+        recent_releases: vec![],
+        assets: vec![UpdateAssetSpec {
+            name: target.asset_name,
+            platform: "linux-arm64".into(),
+            kind: "tar.gz".into(),
+            url: target.asset_url,
+            sha256: target.asset_sha256,
+            size: target.asset_size,
+        }],
+    };
+    (updater, manifest)
+}
+
+#[test]
+fn republished_digest_cannot_restore_the_previous_package_after_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (updater, mut manifest) = staged_release(dir);
+    let new_digest = hex::encode(Sha256::digest(b"new payload"));
+    manifest.assets[0].sha256 = new_digest.clone();
+    let view = UpdaterView {
+        auto_download_enabled: false,
+        ..Default::default()
+    };
+    assert!(updater
+        .finish_check(dir, &view, false, Ok(FetchOutcome::Manifest(manifest)))
+        .is_none());
+    assert!(matches!(
+        &updater.inner.lock().unwrap().phase,
+        UpdaterPhase::Available(target) if target.asset_sha256 == new_digest
+    ));
+    drop(updater);
+    let reopened = open_updater(dir);
+    assert_eq!(reopened.inner.lock().unwrap().phase, UpdaterPhase::Idle);
+    assert!(verified_path(&reopened.inner, dir).is_err());
+}
+
+#[test]
+fn unchanged_manifest_and_network_errors_preserve_ready_package_after_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (updater, manifest) = staged_release(dir);
+    let view = UpdaterView::default();
+    let original = verified_path(&updater.inner, dir).unwrap();
+    updater.finish_check(dir, &view, false, Ok(FetchOutcome::Manifest(manifest)));
+    updater.finish_check(dir, &view, false, Err(anyhow::anyhow!("网络不可用")));
+    drop(updater);
+    let reopened = open_updater(dir);
+    assert_eq!(verified_path(&reopened.inner, dir).unwrap(), original);
+}
+
+#[test]
+fn manual_check_keeps_the_same_package_ready() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (updater, manifest) = staged_release(dir);
+    let view = UpdaterView {
+        phase: updater.inner.lock().unwrap().phase.clone(),
+        ..Default::default()
+    };
+    updater.inner.lock().unwrap().phase = UpdaterPhase::Checking;
+    updater.finish_check(dir, &view, true, Ok(FetchOutcome::Manifest(manifest)));
+    assert_eq!(updater.inner.lock().unwrap().phase, view.phase);
+    drop(updater);
+    assert_eq!(open_updater(dir).inner.lock().unwrap().phase, view.phase);
+}
+
+#[test]
+fn withdrawn_asset_invalidates_staging_even_during_manual_check() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (updater, mut manifest) = staged_release(dir);
+    let view = UpdaterView {
+        phase: updater.inner.lock().unwrap().phase.clone(),
+        ..Default::default()
+    };
+    updater.inner.lock().unwrap().phase = UpdaterPhase::Checking;
+    manifest.assets.clear();
+    updater.finish_check(dir, &view, true, Ok(FetchOutcome::Manifest(manifest)));
+    assert!(matches!(
+        updater.inner.lock().unwrap().phase,
+        UpdaterPhase::Error { .. }
+    ));
+    drop(updater);
+    let reopened = open_updater(dir);
+    assert_eq!(reopened.inner.lock().unwrap().phase, UpdaterPhase::Idle);
 }

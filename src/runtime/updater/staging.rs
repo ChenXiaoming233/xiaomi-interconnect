@@ -57,6 +57,15 @@ pub(super) fn can_reuse(phase: &UpdaterPhase, selected: &AvailableUpdate) -> boo
     )
 }
 
+/// 在更新器状态锁内只撤销恢复记录，保留安装包文件，避免误删正在使用的文件。
+pub(super) fn invalidate(data_dir: &Path) {
+    if let Err(err) = std::fs::remove_file(staging_dir(data_dir).join("staged-meta.json")) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(%err, "无法清除已失效的更新包暂存记录");
+        }
+    }
+}
+
 /// 在状态锁外校验磁盘内容。校验期间若切换了通道或目标，旧结果不得安装或清除新包。
 pub(super) fn verified_path(inner: &Mutex<UpdaterInner>, data_dir: &Path) -> Result<PathBuf> {
     let snapshot = inner
@@ -76,7 +85,7 @@ pub(super) fn verified_path(inner: &Mutex<UpdaterInner>, data_dir: &Path) -> Res
     let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
     ensure!(guard.phase == snapshot, "更新目标已变更，请重新检查更新");
     if let Err(err) = result {
-        let _ = std::fs::remove_file(staging_dir(data_dir).join("staged-meta.json"));
+        invalidate(data_dir);
         guard.phase = UpdaterPhase::Available(target.clone());
         return Err(err);
     }

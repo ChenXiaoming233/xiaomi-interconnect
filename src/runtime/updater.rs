@@ -24,7 +24,8 @@ use crate::host::updater::version::{
 };
 use crate::host::updater::{
     staging_dir, ApplyAction, AvailableUpdate, InstallCapability, StagedUpdateMeta,
-    UpdateAvailabilityKind, UpdateChannel, UpdaterPhase, UpdaterView, PROJECT_RELEASES_URL,
+    UpdateAvailabilityKind, UpdateChannel, UpdateManifest, UpdaterPhase, UpdaterView,
+    PROJECT_RELEASES_URL,
 };
 
 use super::{runtime_build_id, Runtime};
@@ -43,6 +44,7 @@ struct UpdaterInner {
 /// 挂在 [`Runtime`] 上的更新状态控制器。
 pub(crate) struct RuntimeUpdater {
     identity: BuildIdentity,
+    platform: &'static str,
     install_mode: PlatformInstallMode,
     inner: Mutex<UpdaterInner>,
     scheduler_started: AtomicBool,
@@ -51,18 +53,27 @@ pub(crate) struct RuntimeUpdater {
 impl RuntimeUpdater {
     /// 仅恢复与当前架构和安装形态兼容、尚未生效的暂存包。
     pub(crate) fn new(data_dir: &Path) -> Self {
-        let identity = BuildIdentity::parse(env!("CARGO_PKG_VERSION"), runtime_build_id());
-        let install_mode = detect_install_mode();
-        let initial_phase = staging::restore(
+        Self::from_installation(
             data_dir,
-            &identity.raw_build_id,
+            BuildIdentity::parse(env!("CARGO_PKG_VERSION"), runtime_build_id()),
             detect_platform_target(),
-            &install_mode,
+            detect_install_mode(),
         )
-        .unwrap_or(UpdaterPhase::Idle);
+    }
+
+    fn from_installation(
+        data_dir: &Path,
+        identity: BuildIdentity,
+        platform: &'static str,
+        install_mode: PlatformInstallMode,
+    ) -> Self {
+        let initial_phase =
+            staging::restore(data_dir, &identity.raw_build_id, platform, &install_mode)
+                .unwrap_or(UpdaterPhase::Idle);
 
         Self {
             identity,
+            platform,
             install_mode,
             inner: Mutex::new(UpdaterInner {
                 phase: initial_phase,
@@ -248,99 +259,108 @@ impl Runtime {
         self.changes.notify(Domain::Updater);
 
         let result = fetch_channel_manifest(channel).await;
-        let now_ms = chrono::Utc::now().timestamp_millis();
-
-        let auto_download_target = {
-            let mut guard = self
-                .updater
-                .inner
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.checking = false;
-            guard.last_checked_unix_ms = Some(now_ms);
-
-            match result {
-                Ok(FetchOutcome::NoPublishedRelease) => {
-                    guard.phase = UpdaterPhase::NoPublishedRelease;
-                    None
-                }
-                Ok(FetchOutcome::Manifest(manifest)) => {
-                    match evaluate_manifest(&self.updater.identity, channel, &manifest) {
-                        None => {
-                            guard.phase = UpdaterPhase::UpToDate;
-                            None
-                        }
-                        Some(availability) => {
-                            if let Some(asset) = self
-                                .updater
-                                .install_mode
-                                .select_best_asset(detect_platform_target(), &manifest.assets)
-                            {
-                                let target = AvailableUpdate {
-                                    channel: manifest.channel,
-                                    availability,
-                                    release_version: manifest.release_version.clone(),
-                                    base_version: manifest.base_version.clone(),
-                                    build_id: manifest.build_id.clone(),
-                                    git_sha: manifest.git_sha.clone(),
-                                    published_at: manifest.published_at_utc.clone(),
-                                    html_url: manifest.html_url.clone(),
-                                    release_notes: build_applicable_release_notes(
-                                        &self.updater.identity,
-                                        availability,
-                                        &manifest,
-                                    ),
-                                    asset_name: asset.name.clone(),
-                                    asset_url: asset.url.clone(),
-                                    asset_sha256: asset.sha256.clone(),
-                                    asset_size: asset.size,
-                                    capability: self.updater.install_mode.capability(),
-                                };
-
-                                if staging::can_reuse(&guard.phase, &target) {
-                                    None
-                                } else {
-                                    let should_auto_download = !manual
-                                        && view.auto_download_enabled
-                                        && !self.updater.identity.is_dev_source()
-                                        && availability == UpdateAvailabilityKind::Upgrade
-                                        && target.capability == InstallCapability::InAppRestart
-                                        && view.ignored_build_id.as_deref()
-                                            != Some(target.build_id.as_str());
-                                    guard.phase = UpdaterPhase::Available(target.clone());
-                                    should_auto_download.then_some(target)
-                                }
-                            } else {
-                                guard.phase = UpdaterPhase::Error {
-                                    message: "没有匹配的更新包，请前往发布页手动安装".into(),
-                                    fallback_url: manifest.html_url,
-                                };
-                                None
-                            }
-                        }
-                    }
-                }
-                Err(err) => {
-                    tracing::warn!(%err, ?channel, "检查 GitHub 更新失败");
-                    if manual {
-                        guard.phase = UpdaterPhase::Error {
-                            message: err.to_string(),
-                            fallback_url: PROJECT_RELEASES_URL.to_owned(),
-                        };
-                    } else if matches!(guard.phase, UpdaterPhase::Checking) {
-                        guard.phase = UpdaterPhase::Idle;
-                    }
-                    None
-                }
-            }
-        };
+        let auto_download_target =
+            self.updater
+                .finish_check(&self.config.data_dir, &view, manual, result);
         self.changes.notify(Domain::Updater);
 
         if let Some(target) = auto_download_target {
             self.spawn_download_for_target(target);
         }
     }
+}
 
+impl RuntimeUpdater {
+    /// 只有明确的远端结果才撤销本地暂存记录。检查失败不改变下次启动时的恢复依据。
+    fn finish_check(
+        &self,
+        data_dir: &Path,
+        view: &UpdaterView,
+        manual: bool,
+        result: Result<FetchOutcome>,
+    ) -> Option<AvailableUpdate> {
+        let channel = view.channel;
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.checking = false;
+        guard.last_checked_unix_ms = Some(chrono::Utc::now().timestamp_millis());
+
+        let next = match result {
+            Ok(FetchOutcome::NoPublishedRelease) => UpdaterPhase::NoPublishedRelease,
+            Ok(FetchOutcome::Manifest(manifest)) => self.phase_for_manifest(channel, manifest),
+            Err(err) => {
+                tracing::warn!(%err, ?channel, "检查 GitHub 更新失败");
+                if manual {
+                    guard.phase = UpdaterPhase::Error {
+                        message: err.to_string(),
+                        fallback_url: PROJECT_RELEASES_URL.to_owned(),
+                    };
+                } else if matches!(guard.phase, UpdaterPhase::Checking) {
+                    guard.phase = UpdaterPhase::Idle;
+                }
+                return None;
+            }
+        };
+        if let UpdaterPhase::Available(target) = &next {
+            if staging::can_reuse(&guard.phase, target) {
+                return None;
+            }
+            // 手动检查时界面临时显示 Checking，仍可复用检查前已就绪的同一份包。
+            if matches!(guard.phase, UpdaterPhase::Checking)
+                && staging::can_reuse(&view.phase, target)
+            {
+                guard.phase = view.phase.clone();
+                return None;
+            }
+        }
+
+        // 持锁撤销恢复记录，再发布新状态，不能依赖下一次下载覆盖旧记录。
+        staging::invalidate(data_dir);
+        guard.phase = next;
+        let UpdaterPhase::Available(target) = &guard.phase else {
+            return None;
+        };
+        let should_auto_download = !manual
+            && view.auto_download_enabled
+            && !self.identity.is_dev_source()
+            && target.availability == UpdateAvailabilityKind::Upgrade
+            && target.capability == InstallCapability::InAppRestart
+            && view.ignored_build_id.as_deref() != Some(target.build_id.as_str());
+        should_auto_download.then(|| target.clone())
+    }
+
+    fn phase_for_manifest(&self, channel: UpdateChannel, manifest: UpdateManifest) -> UpdaterPhase {
+        let Some(availability) = evaluate_manifest(&self.identity, channel, &manifest) else {
+            return UpdaterPhase::UpToDate;
+        };
+        let Some(asset) = self
+            .install_mode
+            .select_best_asset(self.platform, &manifest.assets)
+        else {
+            return UpdaterPhase::Error {
+                message: "没有匹配的更新包，请前往发布页手动安装".into(),
+                fallback_url: manifest.html_url,
+            };
+        };
+        UpdaterPhase::Available(AvailableUpdate {
+            release_notes: build_applicable_release_notes(&self.identity, availability, &manifest),
+            channel: manifest.channel,
+            availability,
+            release_version: manifest.release_version,
+            base_version: manifest.base_version,
+            build_id: manifest.build_id,
+            git_sha: manifest.git_sha,
+            published_at: manifest.published_at_utc,
+            html_url: manifest.html_url,
+            asset_name: asset.name.clone(),
+            asset_url: asset.url.clone(),
+            asset_sha256: asset.sha256.clone(),
+            asset_size: asset.size,
+            capability: self.install_mode.capability(),
+        })
+    }
+}
+
+impl Runtime {
     /// 启动当前可用更新包的流式下载与 `SHA-256` 校验。
     pub(crate) fn start_update_download(self: &Arc<Self>) -> Result<()> {
         let target = {
@@ -351,6 +371,9 @@ impl Runtime {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             if guard.downloading {
                 return Ok(());
+            }
+            if guard.checking {
+                bail!("正在检查更新，请在检查完成后重试");
             }
             match &guard.phase {
                 UpdaterPhase::Available(target) => target.clone(),
@@ -370,7 +393,11 @@ impl Runtime {
                 .inner
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if guard.downloading {
+            // 后台巡检期间仍可能显示上一次的 Available，不能让旧下载在记录失效后写回。
+            if guard.checking
+                || guard.downloading
+                || !matches!(&guard.phase, UpdaterPhase::Available(current) if current == &target)
+            {
                 return;
             }
             guard.downloading = true;

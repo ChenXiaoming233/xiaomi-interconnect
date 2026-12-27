@@ -5,6 +5,11 @@
 - 除非用户在当前对话中明确要求提交，否则不得创建 Git commit。
 - 用户明确要求的一次提交只授权该次提交。提交完成后，后续改动不得沿用此前授权；只有用户再次明确要求，才可再次提交。
 
+## 本地主程序测试
+
+- 默认使用 `bash scripts/test_app.sh`。同一轮的多个测试过滤词合并传入，例如 `bash scripts/test_app.sh gpui_app::store:: runtime::account:: --test-threads=1`。保持同一工作树的 `CARGO_TARGET_DIR` 一致。
+- 使用脚本默认的增量编译和 4 个并行构建任务。禁止无理由设置 `CARGO_INCREMENTAL=0` 或 `CARGO_BUILD_JOBS=1`。确需复现非增量构建问题、处理内存不足等情况时，先说明依据，仅对该次命令覆盖，后续恢复默认入口。
+
 ## 中文注释
 
 ### 目的与原则
@@ -46,3 +51,17 @@
 - Shell 仅用于确实需要执行的操作，例如构建、测试、运行程序或一次性数据统计；不得用它绕过专用文件工具。
 - 例外：跨多个文件、同一字符串、完全相同模式的批量机械重命名可以使用 `bash`。执行前必须用 `grep` 确认命中数，执行后再次核对命中数与结果。
 - 修改特定子系统（UI、协议、服务 API、线程或各业务模块）前，按需查阅 `docs/modules/README.md` 索引的对应领域规范，不跨领域预加载无关文档。
+
+## Agent skills
+
+### Issue tracker
+
+Issues 与 spec 存放在本仓库的 GitHub Issues 中，通过 `gh` CLI 操作。详见 `docs/agents/issue-tracker.md`。
+
+### Triage labels
+
+使用默认的五个 triage 标签：`needs-triage`、`needs-info`、`ready-for-agent`、`ready-for-human`、`wontfix`。详见 `docs/agents/triage-labels.md`。
+
+### Domain docs
+
+Single-context 布局：根目录 `GLOSSARY.md` + `docs/adr/`。详见 `docs/agents/domain.md`。

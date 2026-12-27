@@ -172,6 +172,7 @@ rustup default stable
 | `cargo run` | 编译并启动客户端（Debug，默认日志等级为 INFO） |
 | `cargo run -- --daemon` | 以静默后台守护模式运行（兼容 `--hidden`；零 GPU 占用常驻托盘，不自动弹出主窗口） |
 | `cargo test --bin xiaomi_interconnect` | 运行桌面主仓全部内联测试与架构回归测试 |
+| `bash scripts/test_app.sh gpui_app::store:: runtime::account:: --test-threads=1` | 本地主程序测试，多个过滤词按“或”匹配，省略过滤词运行全部。启用增量编译，默认关闭调试信息、并行构建 4 个任务，可用 `CARGO_PROFILE_TEST_DEBUG` 和 `CARGO_BUILD_JOBS` 调整。 |
 | `bash scripts/verify.sh` | 运行架构检查、公共依赖版本检查、应用测试和 SDK 独立验证 |
 | `./scripts/check_arch.sh` | 执行全仓架构防回退静态门禁检查 |
 | `bash interconnect-sdk/scripts/verify.sh` | 验证互联 SDK 的 Core 编译、可选 feature、依赖图与平台驱动 |

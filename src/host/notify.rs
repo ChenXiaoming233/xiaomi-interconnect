@@ -17,6 +17,9 @@ use freedesktop::show as show_notification;
 #[cfg(target_os = "macos")]
 mod macos;
 
+#[cfg(target_os = "windows")]
+mod win_toast;
+
 #[cfg(not(target_os = "linux"))]
 fn show_notification(
     notification: &notify_rust::Notification,
@@ -419,6 +422,18 @@ fn show_desktop_notification(notification: &notify_rust::Notification) {
         Ok(_) => tracing::info!("Desktop notification accepted by notification service"),
         Err(error) => tracing::warn!(%error, "Desktop notification delivery failed"),
     }
+}
+
+fn show_phone_desktop_notification(notification: &notify_rust::Notification) {
+    #[cfg(target_os = "windows")]
+    {
+        match win_toast::show_phone_notification(notification) {
+            Ok(()) => tracing::info!("Desktop notification accepted by notification service"),
+            Err(error) => tracing::warn!(%error, "Desktop notification delivery failed"),
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    show_desktop_notification(notification);
 }
 
 pub(crate) fn summarize_text(text: &str, max_chars: usize) -> String {

@@ -78,6 +78,7 @@ impl StreamChannelHandler for MiShareStreamHandler {
         ctx: StreamContext,
         stream: EncryptedChannelStream<'_>,
     ) -> anyhow::Result<()> {
+        let _heavy = crate::host::memory::begin_heavy_work("mishare_file_stream");
         if ctx.direction == interconnect_core::sdk::ChannelDirection::Outbound {
             return self.0.serve_native_mishare(ctx, stream);
         }

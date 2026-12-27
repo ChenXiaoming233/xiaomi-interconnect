@@ -1,6 +1,7 @@
 //! 跨平台桌面通知的尽力投递；可见窗口和托盘模式均使用本模块。
 //!
-//! Linux 共用进程持有的 D-Bus 连接，其他平台沿用 notify-rust。
+//! Linux 共用进程持有的 D-Bus 连接；macOS 在 `.app` 包内使用 `UNUserNotificationCenter`；
+//! Windows 手机通知使用原生 WinRT Toast（`win_toast`），其余路径沿用 `notify-rust`。
 //! 无图形会话或系统通知服务不可用时不影响同步，投递失败仅记录诊断。
 
 use std::process::Command;

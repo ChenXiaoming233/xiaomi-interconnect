@@ -7,9 +7,11 @@ use tauri_winrt_notification::{Duration, IconCrop, Toast};
 pub(super) fn show_phone_notification(
     notification: &notify_rust::Notification,
 ) -> Result<(), String> {
+    // `Toast::new` 默认使用 `Sound::Default`，显式传 `None` 写入 `<audio silent="true"/>` 以保持原有静音行为。
     let mut toast = Toast::new("com.xiaomi.interconnect")
         .title(&notification.summary)
         .text2(&notification.body)
+        .sound(None)
         .duration(Duration::Short);
     let icon = Path::new(&notification.icon);
     if icon.is_file() {

@@ -130,6 +130,10 @@ impl<'a, F: FnMut(&[u8]) -> OutboundStreamControlAction> FileSender<'a, F> {
         Ok(())
     }
 
+    pub(super) fn pump_keepalive(&mut self) {
+        let _ = self.session.pump_keepalive();
+    }
+
     pub(super) fn drain_pending(&mut self, alive: &mut impl FnMut() -> bool) -> anyhow::Result<()> {
         let timeout = Duration::from_millis(500).min(self.block_timeout);
         while self.session.has_pending_messages() {

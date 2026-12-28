@@ -153,7 +153,12 @@ impl TransferRateCoordinator {
         guard.compatibility_airtime_cap = cap_pct;
     }
 
-    /// 接收 KCP `BulkStreamController` 上报的实时 RTT 与重传增量，闭环调节互传配额。
+    /// 限速与发送窗口使用相同的排队阈值，所有时间均为微秒。
+    pub(crate) fn kcp_queue_inflated(min_rtt_us: u64, srtt_us: u64) -> bool {
+        min_rtt_us > 0 && srtt_us > min_rtt_us.saturating_mul(7) / 4 + 1_500
+    }
+
+    /// 重传立即上报。无重传时每个交付窗口上报一次扣除有限批处理等待的 RTT，按窗口恢复配额。
     pub fn observe_kcp_stats(
         &self,
         min_rtt_us: u64,
@@ -175,23 +180,20 @@ impl TransferRateCoordinator {
             return;
         }
 
-        // 2. 高敏低延迟竞争（srtt > 1.75 * min_rtt + 1.5 ms）：自动退让至 35%。
-        if min_rtt_us > 0 && srtt_us > min_rtt_us.saturating_mul(7) / 4 + 1_500 {
-            guard.dynamic_quota_pct = guard.dynamic_quota_pct.min(35).max(MIN_QUOTA_PCT);
+        // 持续排队时只退不升，避免覆盖更严格的丢包或主网退让。
+        if Self::kcp_queue_inflated(min_rtt_us, srtt_us) {
+            guard.dynamic_quota_pct = guard.dynamic_quota_pct.min(35);
             return;
         }
 
-        // 3. 普通并发上网竞争（srtt > 1.25 * min_rtt）：自动退让至 65%。
-        if min_rtt_us > 0 && srtt_us > min_rtt_us.saturating_mul(5) / 4 {
-            guard.dynamic_quota_pct = guard.dynamic_quota_pct.min(65).max(MIN_QUOTA_PCT);
-            return;
-        }
-
-        // 4. 空闲健康态：加性平滑爬升至 85%。
-        guard.dynamic_quota_pct = guard
-            .dynamic_quota_pct
-            .saturating_add(5)
-            .min(IDLE_ADAPTIVE_QUOTA_PCT);
+        // 轻度排队仍保留上网余量，但不能让一次突发重传永久锁住最低配额。
+        let target = if min_rtt_us > 0 && srtt_us > min_rtt_us.saturating_mul(5) / 4 {
+            65
+        } else {
+            IDLE_ADAPTIVE_QUOTA_PCT
+        };
+        let step = if acked_delta > 0 && rtx_delta == 0 { 5 } else { 0 };
+        guard.dynamic_quota_pct = guard.dynamic_quota_pct.saturating_add(step).min(target);
     }
 
     /// 接收投屏媒体层的 RTP 丢包率（万分比 bps）与重排队列深度反馈，联动压低同机互传配额。
@@ -228,9 +230,14 @@ impl TransferRateCoordinator {
 
     /// 返回供 KCP 入站协议层反压使用的推荐接收通告窗口（`wnd`），严禁靠写盘前 sleep 限速。
     pub fn recommended_kcp_receive_window(&self) -> u16 {
-        let pct = u32::from(self.current_quota_pct());
-        let scaled = (u32::from(MAX_KCP_RECV_WINDOW) * pct / 100) as u16;
-        scaled.clamp(MIN_KCP_RECV_WINDOW, MAX_KCP_RECV_WINDOW)
+        self.kcp_receive_window_with_quota().0
+    }
+
+    /// 窗口与配额取自同一次决策，避免并发业务在两次读取间调整配额。
+    pub(crate) fn kcp_receive_window_with_quota(&self) -> (u16, u8) {
+        let pct = self.current_quota_pct();
+        let scaled = (u32::from(MAX_KCP_RECV_WINDOW) * u32::from(pct) / 100) as u16;
+        (scaled.clamp(MIN_KCP_RECV_WINDOW, MAX_KCP_RECV_WINDOW), pct)
     }
 
     /// 为出站发送（KCP 或 Express TCP）申请字节令牌预算，返回需要平滑等待的时长。
@@ -238,6 +245,11 @@ impl TransferRateCoordinator {
         if bytes == 0 {
             return Duration::ZERO;
         }
+        self.acquire_outbound_budget_with_quota(bytes).0
+    }
+
+    /// 非空块只扣一次令牌，同时返回该次扣款采用的综合配额百分比。
+    pub(crate) fn acquire_outbound_budget_with_quota(&self, bytes: usize) -> (Duration, u8) {
         let mirror = self.is_mirror_streaming();
         let now = Instant::now();
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -250,7 +262,7 @@ impl TransferRateCoordinator {
             && guard.compatibility_airtime_cap.is_none()
         {
             guard.last_refill = now;
-            return Duration::ZERO;
+            return (Duration::ZERO, quota);
         }
 
         let rate_bytes_per_sec = ((BASELINE_REFERENCE_BYTES_PER_SEC * u64::from(quota)) / 100)
@@ -264,12 +276,13 @@ impl TransferRateCoordinator {
         guard.bucket_tokens = (guard.bucket_tokens + elapsed_secs * rate_bytes_per_sec).min(max_burst);
         guard.bucket_tokens -= bytes as f64;
 
-        if guard.bucket_tokens >= 0.0 {
+        let wait = if guard.bucket_tokens >= 0.0 {
             Duration::ZERO
         } else {
             let wait_secs = (-guard.bucket_tokens) / rate_bytes_per_sec;
             Duration::from_secs_f64(wait_secs).min(MAX_SINGLE_WAIT)
-        }
+        };
+        (wait, quota)
     }
 
     /// 返回供 Express TCP 入站流控使用的 `(推荐套接字接收缓冲字节数, 读取节拍微延迟)`。
@@ -319,6 +332,36 @@ mod tests {
     }
 
     #[test]
+    fn clean_delivery_recovers_after_loss_without_bypassing_competing_traffic() {
+        let coord = TransferRateCoordinator::default();
+        for _ in 0..4 {
+            coord.observe_kcp_stats(4_000, 8_000, 12, 36);
+        }
+        assert_eq!(coord.current_quota_pct(), 15);
+        coord.observe_kcp_stats(4_000, 18_000, 0, 96);
+        coord.observe_kcp_stats(4_000, 6_000, 0, 0);
+        coord.observe_kcp_stats(4_000, 6_000, 1, 95);
+        assert_eq!(coord.current_quota_pct(), 15);
+
+        coord.observe_kcp_stats(4_000, 6_000, 0, 96);
+        assert_eq!(coord.current_quota_pct(), 20);
+        for _ in 0..16 {
+            coord.observe_kcp_stats(4_000, 6_000, 0, 96);
+        }
+        assert_eq!(coord.current_quota_pct(), 65);
+        coord.set_mcc_time_sliced(true);
+        assert_eq!(coord.current_quota_pct(), 55);
+        coord.set_mirror_streaming(true);
+        coord.observe_mirror_congestion(150, 0);
+        for _ in 0..16 {
+            coord.observe_kcp_stats(4_000, 4_100, 0, 96);
+        }
+        assert_eq!(coord.current_quota_pct(), 20);
+        coord.set_compatibility_airtime_cap(Some(18));
+        assert_eq!(coord.current_quota_pct(), 18);
+    }
+
+    #[test]
     fn mirror_streaming_and_mcc_cap_watermark_and_recv_window() {
         let coord = TransferRateCoordinator::new(NetworkAdvancedSettings::default());
         let idle_wm = coord.recommended_kcp_watermark_cap();
@@ -342,6 +385,21 @@ mod tests {
         coord.set_mirror_streaming(false);
         coord.set_mcc_time_sliced(true);
         assert!(coord.current_quota_pct() <= 55);
+    }
+
+    #[test]
+    fn quota_matches_the_budget_and_window_even_when_other_caps_apply() {
+        let coord = TransferRateCoordinator::default();
+        assert_eq!(coord.acquire_outbound_budget_with_quota(1), (Duration::ZERO, 85));
+        coord.set_mcc_time_sliced(true);
+        assert_eq!(coord.acquire_outbound_budget_with_quota(1).1, 55);
+        coord.set_mirror_streaming(true);
+        assert_eq!(coord.kcp_receive_window_with_quota(), (614, 30));
+        coord.set_compatibility_airtime_cap(Some(12));
+        let (wait, quota) = coord.acquire_outbound_budget_with_quota(1_048_576);
+        assert_eq!(quota, 15);
+        assert!(wait > Duration::ZERO);
+        assert_eq!(coord.kcp_receive_window_with_quota(), (307, quota));
     }
 
     #[test]

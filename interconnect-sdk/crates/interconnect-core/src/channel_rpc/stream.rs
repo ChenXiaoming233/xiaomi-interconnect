@@ -6,7 +6,7 @@ use crate::{
     driver_api::StopToken,
     netbus::session_registry::ChannelSender,
     transport::p2p::TransferRateCoordinator,
-    wire::kcp::XIAOMI_KCP_RECEIVE_WINDOW,
+    wire::kcp::{StreamDirection, XIAOMI_KCP_RECEIVE_WINDOW},
 };
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub use crate::domain::failure::ChannelStreamCancelled;
 
 mod outbound;
+mod performance;
 
 #[cfg(test)]
 mod confirmation_tests;
@@ -332,16 +333,11 @@ impl<'a> EncryptedChannelStream<'a> {
         on_control: impl FnMut(&[u8]) -> OutboundStreamControlAction,
         before_commit: impl FnOnce(&mut R) -> anyhow::Result<()>,
     ) -> anyhow::Result<usize> {
-        let admission = self.admission.clone();
-        let mut progress = |done, total| {
-            admission.as_ref().is_none_or(StreamAdmission::is_open) && progress(done, total)
-        };
-        let block_timeout = admission
-            .as_ref()
-            .map_or(CHANNEL_FILE_BLOCK_TIMEOUT, |guard| {
-                CHANNEL_FILE_BLOCK_TIMEOUT.min(guard.idle_timeout)
-            });
-        let finish_timeout = admission.as_ref().map_or(finish_timeout, |guard| {
+        let admission = self.admission.as_ref();
+        let block_timeout = admission.map_or(CHANNEL_FILE_BLOCK_TIMEOUT, |guard| {
+            CHANNEL_FILE_BLOCK_TIMEOUT.min(guard.idle_timeout)
+        });
+        let finish_timeout = admission.map_or(finish_timeout, |guard| {
             finish_timeout.min(guard.idle_timeout)
         });
         parse_file_stream_accept(control)?;
@@ -352,101 +348,24 @@ impl<'a> EncryptedChannelStream<'a> {
         self.session
             .set_rate_coordinator(self.rate_coordinator.clone());
         self.session.enable_bulk_stream_mode();
-        let started_at = std::time::Instant::now();
-        let max_frag_len = self.max_fragment_plaintext_len;
-        let mut sender = outbound::FileSender::new(
+        let stats = performance::FileStreamStats::start(self.session, expected_len, StreamDirection::Send);
+        let sender = outbound::FileSender::new(
             self.session,
             &self.key,
-            max_frag_len,
+            self.max_fragment_plaintext_len,
             block_timeout,
             on_control,
         );
-        // 单个文件数据帧额外携带 66 字节 TLV 头；当对端协商 MTU 极小时缩小读块，
-        // 确保每帧分片数不超过 MAX_CHANNEL_FRAGMENT_COUNT。
-        let max_frame_for_mtu = max_frag_len
-            .saturating_mul(MAX_CHANNEL_FRAGMENT_COUNT)
-            .saturating_sub(66)
-            .max(1);
-        let chunk_len = CHANNEL_FILE_DATA_CHUNK_LEN.min(max_frame_for_mtu);
-        let mut buf = vec![0u8; chunk_len];
-        let mut offset = 0usize;
-        loop {
-            if !progress(offset, expected_len) {
-                return Err(ChannelStreamCancelled.into());
-            }
-            sender.drain_pending(&mut || progress(offset, expected_len))?;
-            let count =
-                read_full_chunk(reader, &mut buf).context("read Channel outbound stream")?;
-            if count == 0 {
-                break;
-            }
-            let next = offset
-                .checked_add(count)
-                .context("Channel file stream offset overflow")?;
-            anyhow::ensure!(
-                next <= expected_len,
-                "Channel file grew after metadata negotiation"
-            );
-            let frame = wrap_file_stream_data(0, offset, &buf[..count])?;
-            if let Some(coordinator) = &self.rate_coordinator {
-                let delay = coordinator.acquire_outbound_budget(frame.len());
-                if !delay.is_zero() {
-                    let wait_deadline = std::time::Instant::now() + delay;
-                    loop {
-                        if !progress(offset, expected_len) {
-                            return Err(ChannelStreamCancelled.into());
-                        }
-                        let remaining =
-                            wait_deadline.saturating_duration_since(std::time::Instant::now());
-                        if remaining.is_zero() {
-                            break;
-                        }
-                        sender.pump_keepalive();
-                        sender.drain_pending(&mut || progress(offset, expected_len))?;
-                        std::thread::sleep(remaining.min(Duration::from_millis(5)));
-                    }
-                }
-            }
-            sender.send_data(&frame, next == expected_len, &mut || {
-                progress(offset, expected_len)
-            })?;
-            offset = next;
-            if !progress(offset, expected_len) {
-                return Err(ChannelStreamCancelled.into());
-            }
-        }
-        anyhow::ensure!(
-            offset == expected_len,
-            "Channel file length changed during transfer"
+        let result = sender.send(
+            reader,
+            expected_len,
+            finish_timeout,
+            self.rate_coordinator.as_deref(),
+            |done, total| admission.is_none_or(StreamAdmission::is_open) && progress(done, total),
+            before_commit,
         );
-        if !progress(offset, expected_len) {
-            return Err(ChannelStreamCancelled.into());
-        }
-        if let Err(err) = before_commit(reader) {
-            sender.abort(&mut || progress(offset, expected_len));
-            return Err(err);
-        }
-        sender.finish(finish_timeout, &mut || progress(offset, expected_len))?;
-        let elapsed = started_at.elapsed();
-        let elapsed_secs = elapsed.as_secs_f64().max(1e-6);
-        let throughput_mb_s = (offset as f64 / (1024.0 * 1024.0)) / elapsed_secs;
-        if let Some(stats) = self.session.bulk_stream_stats() {
-            tracing::info!(
-                bytes = offset,
-                elapsed_ms = elapsed.as_millis() as u64,
-                throughput_mb_s = format_args!("{throughput_mb_s:.2}"),
-                sent_push = stats.sent_push_segments,
-                retransmits = stats.retransmitted_segments,
-                min_rtt_ms = format_args!("{:.1}", stats.min_rtt_us as f64 / 1_000.0),
-                srtt_ms = format_args!("{:.1}", stats.srtt_us as f64 / 1_000.0),
-                ack_gap_ms = format_args!("{:.1}", stats.ack_gap_us as f64 / 1_000.0),
-                watermark = stats.watermark,
-                peak_watermark = stats.peak_watermark,
-                rmt_wnd = stats.remote_window,
-                "Xiaomi Channel bulk file stream completed"
-            );
-        }
-        Ok(offset)
+        stats.sent(self.session, &result);
+        result
     }
 
     pub fn receive_to_writer(
@@ -473,49 +392,37 @@ impl<'a> EncryptedChannelStream<'a> {
         let idle_timeout = admission.map_or(BUSINESS_PACKET_TIMEOUT, |guard| {
             guard.idle_timeout.min(BUSINESS_PACKET_TIMEOUT)
         });
-        let Some(coordinator) = self.rate_coordinator.clone() else {
-            return receive_file_stream_to_writer_with_timeout(
-                self.session,
-                &self.key,
-                packet_id,
-                expected_len,
-                writer,
-                idle_timeout,
-                |done, total| {
-                    admission.is_none_or(StreamAdmission::is_open) && progress(done, total)
-                },
-                commit,
-            );
-        };
-        // 入站严禁在写盘前 sleep（否则内核 UDP 缓冲溢出触发对端重传风暴），
-        // 统一通过 KCP 协议层通告接收窗口（wnd）实施平滑反压。
-        let result = receive_file_stream_with_window_backpressure(
+        let stats = performance::FileStreamStats::start(self.session, expected_len, StreamDirection::Receive);
+        let result = receive_file_stream_inner(
             self.session,
             &self.key,
             packet_id,
             expected_len,
             writer,
             idle_timeout,
-            &coordinator,
+            self.rate_coordinator.as_deref(),
             |done, total| admission.is_none_or(StreamAdmission::is_open) && progress(done, total),
             commit,
         );
-        self.session
-            .update_receive_window(XIAOMI_KCP_RECEIVE_WINDOW);
+        // 在恢复默认通告窗口前记录实际反压水位，失败和取消也必须恢复窗口。
+        stats.received(self.session, &result);
+        if self.rate_coordinator.is_some() {
+            self.session.update_receive_window(XIAOMI_KCP_RECEIVE_WINDOW);
+        }
         result
     }
 }
 
-/// 带 KCP 协议层通告接收窗口动态反压的流式接收实现，不在写盘路径上做任何 sleep。
+/// 入站限速只调整 KCP 通告窗口，避免阻塞写盘前的收包路径引发对端重传。
 #[allow(clippy::too_many_arguments)]
-fn receive_file_stream_with_window_backpressure<W: Write>(
+fn receive_file_stream_inner<W: Write>(
     session: &mut XiaomiKcpSession,
     key: &[u8; 32],
     packet_id: u32,
     expected_len: usize,
     mut writer: W,
     idle_timeout: Duration,
-    coordinator: &TransferRateCoordinator,
+    coordinator: Option<&TransferRateCoordinator>,
     mut on_progress: impl FnMut(usize, usize) -> bool,
     commit: impl FnOnce(W) -> anyhow::Result<()>,
 ) -> anyhow::Result<usize> {
@@ -523,12 +430,19 @@ fn receive_file_stream_with_window_backpressure<W: Write>(
     let mut written_len = 0_usize;
     let mut empty_blocks = 0_u8;
     let terminal_state = wrap_file_stream_state(packet_id, 3, 0xffff);
-    session.update_receive_window(coordinator.recommended_kcp_receive_window());
+    let apply_window = |session: &mut XiaomiKcpSession| {
+        if let Some(coordinator) = coordinator {
+            let (window, quota) = coordinator.kcp_receive_window_with_quota();
+            session.update_receive_window(window);
+            session.record_stream_quota(quota);
+        }
+    };
+    apply_window(session);
     loop {
         if !on_progress(written_len, expected_len) {
             return Err(ChannelStreamCancelled.into());
         }
-        session.update_receive_window(coordinator.recommended_kcp_receive_window());
+        apply_window(session);
         let frame = receive_encrypted_business_packet_with_cipher_while(
             session,
             &cipher,
@@ -572,8 +486,10 @@ fn receive_file_stream_with_window_backpressure<W: Write>(
             .write_all(block.data)
             .context("write Xiaomi Channel file stream chunk")?;
         written_len = new_len;
+        session.record_stream_progress(written_len);
         let _ = on_progress(written_len, expected_len);
     }
+    // 显式终态与同偏移空块都表示结束，二者必须经过相同的校验和提交步骤。
     let stored = writer.flush().context("刷新接收文件失败").and_then(|()| {
         if !on_progress(written_len, expected_len) {
             return Err(ChannelStreamCancelled.into());
@@ -597,6 +513,7 @@ fn receive_file_stream_with_window_backpressure<W: Write>(
     let _ = on_progress(written_len, expected_len);
     Ok(written_len)
 }
+
 /// 跨 Reader 短读继续填满同一个原生块，仅在 EOF 返回不足一块的数据。
 pub fn read_full_chunk<R: Read>(reader: &mut R, buf: &mut [u8]) -> std::io::Result<usize> {
     let mut filled = 0;

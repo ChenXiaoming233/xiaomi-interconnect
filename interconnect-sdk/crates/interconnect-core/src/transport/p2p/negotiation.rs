@@ -22,6 +22,9 @@ use std::sync::{
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tracing::{debug, info};
 
+mod outbound;
+use outbound::OutboundScope;
+
 /// 小米 `ConnectMediumType.WIFI_P2P`：手机据此把 MiShare 升级到 Wi-Fi Direct。
 pub const P2P_MEDIUM_TYPE: u32 = 32;
 
@@ -52,6 +55,8 @@ pub struct P2pPolicy {
     driver: Arc<dyn WifiP2pDriver>,
     host: Option<Arc<dyn crate::host_api::HostAdapter>>,
     preference: P2pPreference,
+    /// 仅出站协商副本持有任务范围，原策略和其他业务不继承本次选择。
+    outbound: OutboundScope,
     observed_lan: Arc<Mutex<Option<Instant>>>,
     created: Instant,
     last_advertised: Arc<Mutex<Option<bool>>>,
@@ -192,6 +197,7 @@ impl P2pPolicy {
             driver,
             host: None,
             preference,
+            outbound: OutboundScope::Automatic,
             observed_lan: Arc::new(Mutex::new(None)),
             created: Instant::now(),
             last_advertised: Arc::new(Mutex::new(None)),
@@ -257,9 +263,15 @@ impl P2pPolicy {
 
     /// 只检查当前宿主业务策略，平台能力仍由介质协商判定。
     pub fn service_upgrade_allowed(&self, service: &str, peer_on_lan: bool) -> bool {
+        if let OutboundScope::Explicit { service: target, identity_revision } = self.outbound {
+            return service == target && self.host.as_ref().is_some_and(|host| {
+                host.wifi_direct_mode() != WifiDirectMode::LanOnly
+                    && host.allow_explicit_direct_send(service, identity_revision)
+            });
+        }
         self.host
             .as_ref()
-            .is_none_or(|host| host.allow_p2p_upgrade(service, peer_on_lan))
+            .is_none_or(|host| host.allow_p2p_upgrade(service, peer_on_lan || self.has_lan_alternative()))
     }
 
     /// 返回当前生效的直连模式；未装配宿主时保守按 `AllowSwitch`（兼容纯驱动离线单测）。
@@ -285,13 +297,29 @@ impl P2pPolicy {
         action: P2pAction,
         switches_primary_wifi: bool,
     ) -> bool {
+        if action == P2pAction::JoinConcurrentGc
+            && !self.requires_p2p_data()
+            && self.driver.concurrent_join_requires_prompt()
+        {
+            return false;
+        }
+        if self.outbound.is_explicit() {
+            // 仅加入手机临时组可切网。声明为并发的驱动动作仍须保持主网。
+            return self.service_upgrade_allowed(service, peer_on_lan) && match action {
+                P2pAction::JoinLegacySwitchSta => self.driver.capabilities().join_legacy_ap,
+                P2pAction::HostAutonomousGo | P2pAction::JoinConcurrentGc => !switches_primary_wifi,
+            };
+        }
+        if self.has_lan_alternative() && (switches_primary_wifi || action == P2pAction::JoinLegacySwitchSta) {
+            return false;
+        }
         match self.host.as_ref() {
             None => true,
             Some(host) => {
                 host.wifi_direct_mode().permits_action(switches_primary_wifi)
                     && host.allow_p2p_action_with_impact(
                         service,
-                        peer_on_lan,
+                        peer_on_lan || self.has_lan_alternative(),
                         action,
                         switches_primary_wifi,
                     )
@@ -316,6 +344,15 @@ impl P2pPolicy {
         switches_primary_wifi: bool,
         active: &dyn Fn() -> bool,
     ) -> bool {
+        if self.outbound.is_explicit() {
+            // 选择设备时已确认本次切网，提交前仍需检查撤销和任务存活状态。
+            return active() && self.service_action_allowed_with_impact(service, false, action, switches_primary_wifi);
+        }
+        if self.has_lan_alternative()
+            && !self.service_action_allowed_with_impact(service, true, action, switches_primary_wifi)
+        {
+            return false;
+        }
         match self.host.as_ref() {
             None => true,
             Some(host) => {
@@ -516,9 +553,10 @@ impl P2pPolicy {
             .effective_concurrency_capabilities()
             .sta_gc
             .is_usable_for_concurrent()
+            && (self.requires_p2p_data() || !self.driver.concurrent_join_requires_prompt())
         {
             Some(P2pAction::JoinConcurrentGc)
-        } else if self.driver.capabilities().join_legacy_ap {
+        } else if !self.has_lan_alternative() && self.driver.capabilities().join_legacy_ap {
             Some(P2pAction::JoinLegacySwitchSta)
         } else {
             None
@@ -876,6 +914,7 @@ impl P2pPolicy {
     pub fn p2p_supported(&self) -> bool {
         let caps = self.driver.capabilities();
         caps.join_legacy_ap || caps.host_autonomous_go
+            || self.driver.concurrency_capabilities().sta_gc.is_usable_for_concurrent()
     }
 
     /// 平台是否支持在独立虚拟网卡上建立不切主网的 Autonomous GO。
@@ -1179,6 +1218,10 @@ impl P2pPolicy {
         {
             return None;
         }
+        // 本次直连已通过具名服务和动作授权，不能再按无服务名的全局偏好拒绝客户端角色。
+        if self.outbound.is_explicit() {
+            return Some(self.build_p2p_upgrade_reply_for_query(query, local_ip));
+        }
         self.p2p_query_response_for_service(
             requires_p2p_on_lan,
             true,
@@ -1371,6 +1414,10 @@ impl P2pPolicy {
         ble_supported_by_service: bool,
         personal_hotspot_explicitly_requested: bool,
     ) -> Vec<super::ConnectionPath> {
+        let explicit = self.outbound.is_explicit();
+        if explicit && !self.service_upgrade_allowed(service, peer_on_lan) {
+            return Vec::new();
+        }
         let mut caps = self.effective_concurrency_capabilities();
         let compat = self.compatibility_policy_for(&caps);
         let p2p_pref_allows = self.p2p_preference() != P2pPreference::Never;
@@ -1389,17 +1436,17 @@ impl P2pPolicy {
             && self.driver.capabilities().join_legacy_ap
             && self.service_action_allowed(service, peer_on_lan, P2pAction::JoinLegacySwitchSta);
         let ctx = super::OutboundRouteContext {
-            mode: self.effective_wifi_direct_mode(),
+            mode: if explicit { WifiDirectMode::AllowSwitch } else { self.effective_wifi_direct_mode() },
             advanced: self.effective_network_advanced_settings(),
-            has_authenticated_link,
+            has_authenticated_link: !explicit && has_authenticated_link,
             peer_on_lan,
-            lan_allowed_by_protocol,
-            ble_supported_by_service,
+            lan_allowed_by_protocol: !explicit && lan_allowed_by_protocol,
+            ble_supported_by_service: !explicit && ble_supported_by_service,
             capabilities: caps,
             compatibility: compat,
             legacy_switch_available,
             idle_wifi_non_disruptive_join,
-            personal_hotspot_explicitly_requested,
+            personal_hotspot_explicitly_requested: !explicit && personal_hotspot_explicitly_requested,
         };
         super::select_outbound_paths(&ctx)
     }
@@ -1457,10 +1504,11 @@ impl P2pPolicy {
 
     /// 根据单源策略引擎与动作级授权计算本机出站协商允许声明的 `(can_be_client, can_be_server)` 角色。
     ///
-    /// 当本机支持无损本地 Autonomous GO 而客户端入组需要切换主 Wi-Fi 时，首轮查询仅声明
-    /// `(false, true)`，引导对端优先接入本机虚拟 GO 避免断网。
+    /// 自动模式下本机可无损建组而客户端需要切网时，首轮仅声明服务端。
+    /// 用户单独选择直连时可同时声明客户端，兼容只能由手机建组的对端。
     pub fn allowed_outbound_p2p_roles(&self, service: &str, peer_on_lan: bool) -> (bool, bool) {
-        if !self.p2p_upgrade_allowed(peer_on_lan) {
+        let peer_on_lan = peer_on_lan || self.has_lan_alternative();
+        if !self.p2p_upgrade_allowed_for_service(self.requires_p2p_data(), peer_on_lan) {
             return (false, false);
         }
         let paths = self.select_outbound_paths_for_service(
@@ -1482,6 +1530,7 @@ impl P2pPolicy {
             return (false, true);
         }
         if can_host_go
+            && !self.outbound.is_explicit()
             && !has_concurrent_gc
             && self.switches_primary_wifi_for(P2pAction::JoinLegacySwitchSta)
         {

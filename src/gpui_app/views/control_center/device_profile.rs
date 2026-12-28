@@ -256,7 +256,7 @@ impl ControlCenterModal {
                 "ctrl-wifi-mode-concurrent",
                 "settings-wifi-mode-concurrent",
                 "智能连接（推荐）",
-                "优先使用局域网；支持时启用不切主网的并发直连与蓝牙，严禁自动切换当前 Wi-Fi",
+                "保持当前 Wi-Fi，支持时可并发直连，也可使用局域网或蓝牙传输",
             ),
             (
                 WifiDirectMode::LanOnly,
@@ -355,7 +355,7 @@ impl ControlCenterModal {
             .child(ui_switch_row_enabled(
                 "ctrl-prefer-lan-concurrent",
                 "同网始终优先局域网",
-                Some("即使支持并发直连，同局域网时仍优先走现有路由器局域网"),
+                Some("关闭后，同网发送文件时优先尝试不切换当前 Wi-Fi 的直连"),
                 advanced.prefer_lan_when_concurrent,
                 true,
                 false,

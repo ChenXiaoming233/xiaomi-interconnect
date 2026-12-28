@@ -79,6 +79,39 @@ impl Drop for IpcTestHarness {
 mod diagnostics;
 
 #[tokio::test]
+async fn direct_send_ipc_rejects_stale_or_implicit_consent_before_opening_files() {
+    use crate::application_api::{DeviceMode, MiShareSendMode, WifiDirectMode};
+    let harness = IpcTestHarness::start().await;
+    let settings = harness.client.settings();
+    let transfer = harness.client.transfer();
+    let generation = harness.client.account().generation();
+    let mode = |device_mode, account_generation| MiShareSendMode::P2pOnly { device_mode, account_generation };
+    let paths = vec![harness.dir.join("unopened-fixture.bin")];
+    let target = Some("AABBCCDD".to_string());
+    let pc = DeviceMode::XiaomiPc;
+    let before = settings.snapshot().device_profile;
+    assert_eq!(transfer.send_files(target.clone(), paths.clone(), mode(pc, generation + 1)).await.err(),
+        Some(AppError::Cancelled));
+    for (device, destination, hint) in [
+        (DeviceMode::XiaomiPad, target.clone(), "身份"),
+        (pc, Some("127.0.0.1".into()), "选择直连目标"),
+        (pc, Some("示例手机".into()), "选择直连目标"),
+    ] {
+        let error = transfer.send_files(destination, paths.clone(), mode(device, generation)).await.err().unwrap();
+        assert!(matches!(&error, AppError::PreconditionFailed(reason) if reason.contains(hint)), "{error:?}");
+    }
+    assert_eq!(transfer.send_files(None, paths.clone(), mode(pc, generation)).await.err(), Some(AppError::InvalidInput));
+    assert_eq!(settings.snapshot().device_profile, before);
+    settings.set_wifi_direct_mode(pc, WifiDirectMode::LanOnly).await.unwrap();
+    let error = transfer.send_files(target.clone(), paths.clone(), mode(pc, generation)).await.err().unwrap();
+    assert!(matches!(&error, AppError::PreconditionFailed(reason) if reason.contains("仅使用局域网")), "{error:?}");
+    assert_eq!(settings.snapshot().device_profile.wifi_direct_mode, WifiDirectMode::LanOnly);
+    assert_eq!(transfer.send_files(target, paths, MiShareSendMode::Auto).await.err(),
+        Some(AppError::Internal("meta_failed".into())));
+    assert!(transfer.list().is_empty());
+}
+
+#[tokio::test]
 async fn device_profile_ipc_keeps_network_consent_scoped_and_never_enrols_on_switch() {
     use crate::application_api::{
         DeviceMode, MacBookCredentials, TransferPreferences, WifiDirectMode,

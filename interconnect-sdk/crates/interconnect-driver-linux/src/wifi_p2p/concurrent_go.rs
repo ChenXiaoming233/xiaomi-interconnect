@@ -23,7 +23,6 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(4);
 const UP_TIMEOUT: Duration = Duration::from_secs(12);
 const DEFAULT_READINESS_TIMEOUT: Duration = Duration::from_millis(2_500);
 const DEFAULT_VIRTUAL_GO_IP: Ipv4Addr = Ipv4Addr::new(192, 168, 49, 1);
-const DEFAULT_VIRTUAL_GC_IP: Ipv4Addr = Ipv4Addr::new(192, 168, 49, 2);
 
 trait SystemRunner: Send + Sync {
     fn run(&self, program: &str, args: &[&str], timeout: Duration) -> Result<Output>;
@@ -64,7 +63,7 @@ impl SystemRunner for OsCommandRunner {
     }
 }
 
-fn run_bounded(
+pub(super) fn run_bounded(
     mut command: Command,
     timeout: Duration,
     stop: Option<&StopToken>,
@@ -180,31 +179,29 @@ impl ConcurrentP2pBackend {
         Ok(group)
     }
 
-    /// 仅在 `nl80211` 明确支持 `STA + P2P_CLIENT` 时，在独立虚拟客户端接口上加入手机 GO。
+    /// 仅双 managed 组合使用 NetworkManager 的独立普通客户端。
     pub(super) fn join_concurrent_group(
         &self,
         cfg: &P2pJoinConfig,
-        caps: &WifiConcurrencyCapabilities,
-        stop: StopToken,
+        primary_iface: &str,
+        stop: &StopToken,
+        active: &dyn Fn() -> bool,
     ) -> Result<P2pAssociation> {
         stop.check()?;
-        if !caps.sta_gc.is_usable_for_concurrent() {
-            bail!("当前 Linux 无线网卡不支持 STA + 独立虚拟客户端并发入组");
-        }
         if cfg.ssid.trim().is_empty() {
             bail!("并发入组参数未提供 SSID");
         }
-        let primary_iface =
-            find_primary_wireless_interface().context("未找到用于创建并发客户端接口的主无线网卡")?;
         let runner: Arc<dyn SystemRunner> = Arc::new(OsCommandRunner);
-        let before_snapshot = snapshot_primary_network(Some(&primary_iface));
+        let before_snapshot = snapshot_primary_network(Some(primary_iface));
         join_concurrent_with_runner(
             cfg,
-            &primary_iface,
+            primary_iface,
             before_snapshot.as_ref(),
             runner,
-            &stop,
-            || snapshot_primary_network(Some(&primary_iface)),
+            stop,
+            active,
+            || snapshot_primary_network(Some(primary_iface)),
+            |virt| wait_virtual_ipv4(virt, DEFAULT_READINESS_TIMEOUT, stop),
         )
     }
 }
@@ -466,17 +463,12 @@ fn join_concurrent_with_runner(
     before_snapshot: Option<&PrimaryNetworkSnapshot>,
     runner: Arc<dyn SystemRunner>,
     stop: &StopToken,
+    active: &dyn Fn() -> bool,
     snapshot_after: impl FnOnce() -> Option<PrimaryNetworkSnapshot>,
+    observed_ipv4: impl FnOnce(&str) -> Option<Ipv4Addr>,
 ) -> Result<P2pAssociation> {
     stop.check()?;
-    let local_ip = if cfg.local_ip.trim().is_empty() {
-        DEFAULT_VIRTUAL_GC_IP
-    } else {
-        cfg.local_ip
-            .trim()
-            .parse::<Ipv4Addr>()
-            .context("无效的并发 P2P 客户端 IPv4 地址")?
-    };
+    let local_ip = super::p2p_client::local_address(cfg)?;
     let session = P2pSessionToken::acquire()?;
     let virt_iface = generate_virtual_iface_name("p2pgc");
     let profile = format!("xiaomi-p2p-cgc-{}", uuid::Uuid::new_v4());
@@ -491,6 +483,7 @@ fn join_concurrent_with_runner(
         _session: session,
     };
 
+    anyhow::ensure!(active(), "并发入组许可已撤销");
     let added_iface = runner.run_cancellable(
         "iw",
         &["dev", primary_iface, "interface", "add", &virt_iface, "type", "managed"],
@@ -498,10 +491,7 @@ fn join_concurrent_with_runner(
         stop,
     )?;
     if !added_iface.status.success() {
-        bail!(
-            "创建独立虚拟客户端接口 {virt_iface} 失败：{}",
-            String::from_utf8_lossy(&added_iface.stderr).trim()
-        );
+        bail!("创建独立虚拟客户端接口失败");
     }
     guard.virt_iface_created = true;
 
@@ -548,14 +538,13 @@ fn join_concurrent_with_runner(
     if let Some((band, _)) = band_channel {
         add_args.extend(["wifi.band", band, "wifi.channel", &channel_str]);
     }
+    anyhow::ensure!(active(), "并发入组许可已撤销");
     let add_out = runner.run_cancellable("nmcli", &add_args, COMMAND_TIMEOUT, stop)?;
     if !add_out.status.success() {
-        bail!(
-            "创建并发客户端 profile 失败：{}",
-            String::from_utf8_lossy(&add_out.stderr).trim()
-        );
+        bail!("创建并发客户端临时连接失败");
     }
     guard.profile_created = true;
+    anyhow::ensure!(active(), "并发入组许可已撤销");
     guard.activation_attempted = true;
 
     let up_out = runner.run_cancellable(
@@ -565,17 +554,17 @@ fn join_concurrent_with_runner(
         stop,
     )?;
     if !up_out.status.success() {
-        bail!(
-            "独立虚拟客户端加入手机 GO 失败：{}",
-            String::from_utf8_lossy(&up_out.stderr).trim()
-        );
+        bail!("独立虚拟客户端加入手机 GO 失败");
     }
 
+    let observed = observed_ipv4(&virt_iface).filter(|ip| *ip == local_ip)
+        .context("未在独立客户端接口观测到预期 IPv4 地址")?;
+    anyhow::ensure!(active(), "并发入组许可已撤销");
     let after = snapshot_after();
     verify_primary_network_intact(before_snapshot, after.as_ref(), &virt_iface)?;
 
     Ok(P2pAssociation {
-        local_addr: IpAddr::V4(local_ip),
+        local_addr: IpAddr::V4(observed),
         interface: NetworkInterfaceId(virt_iface),
         guard: Box::new(guard),
     })
@@ -686,6 +675,27 @@ mod tests {
             .position(|(p, a)| p == "iw" && a.iter().any(|v| v == "del"))
             .unwrap();
         assert!(down < delete && delete < iw_del);
+    }
+
+    #[test]
+    fn managed_client_requires_observed_address_and_cleans_up_on_revocation() {
+        let _lock = super::super::TEST_SESSION_TOKEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let before = sample_snapshot("wifi-test", "wifi-test", Some(2412));
+        let cfg = P2pJoinConfig { ssid: "DIRECT-sample".into(), pwd: "example-key".into(),
+            peer_ipv4: Some([10, 90, 5, 1].into()), local_ip: "10.90.5.2".into(), ..Default::default() };
+        for (revoke, actual, success) in [(true, None, false), (false, None, false),
+            (false, Some([10, 90, 5, 3].into()), false), (false, Some([10, 90, 5, 2].into()), true)] {
+            let runner = FakeRunner::new();
+            let result = join_concurrent_with_runner(&cfg, "wifi-test", Some(&before), runner.clone(),
+                &StopToken::default(), &|| !revoke || runner.calls.lock().unwrap().len() < 2,
+                || Some(before.clone()), |_| actual);
+            assert_eq!(result.is_ok(), success);
+            drop(result);
+            let calls = runner.calls.lock().unwrap();
+            assert_eq!(calls.iter().any(|(_, args)| args.iter().any(|arg| arg == "up")), !revoke);
+            assert!(calls.iter().any(|(_, args)| args.iter().any(|arg| arg == "delete")));
+            assert_eq!(calls.last().unwrap().1.last().unwrap(), "del");
+        }
     }
 
     #[test]

@@ -47,6 +47,31 @@ async fn diagnostic_actions_are_scoped_to_the_panel(cx: &mut TestAppContext) {
     assert!(logs_title.right() <= logs_export.left() && logs_export.right() <= close.left());
     click("logs-pause", cx);
     assert!(view.read_with(cx, |v, _| v.logs.paused && v.logs.subscription.is_none()));
+    view.update(cx, |v, cx| {
+        v.logs.search.update(cx, |input, cx| input.set_text("srtt_ms", cx));
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| {
+        let matches = v.logs.matching("srtt_ms");
+        assert_eq!(matches.len(), 1);
+        assert!(matches[0].title.contains("12.50 MiB/s"));
+        assert!(matches[0].title.contains("重传 3 段"));
+        assert!(matches[0].title.contains("配额 30%"));
+        let file = v.logs.matching("kcp_file_id=1234567");
+        assert_eq!(file.len(), 2);
+        assert!(file.iter().any(|row| row.title.contains("+1.0 s  0.00 MiB/s")));
+        assert!(v.logs.stats(&file).contains("平均 1200 ms"));
+    });
+    click("log-row-0", cx);
+    view.read_with(cx, |v, _| {
+        let detail = v.logs.expanded.as_deref().unwrap();
+        assert!(detail.contains("srtt_ms=2.750"));
+        assert!(detail.contains("rmt_wnd=1024"));
+        assert!(detail.contains("token_wait_ms=13.250"));
+        assert!(detail.contains("slot_wait_ms=29.500"));
+        assert!(detail.contains("burst_loss_shrinks=2"));
+    });
+    click("page-search-clear", cx);
     click("logs-business", cx);
     click("log-option-7", cx);
     assert_eq!(view.read_with(cx, |v, _| v.logs.business), Some("互传"));

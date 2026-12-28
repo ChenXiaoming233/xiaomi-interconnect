@@ -76,6 +76,23 @@ impl Line {
         if let Some(status) = row.metrics.status {
             let _ = write!(title, "  status={status}");
         }
+        if let Some(kcp) = row.metrics.kcp.as_deref() {
+            if let Some(file_id) = kcp.kcp_file_id {
+                let _ = write!(detail, "  文件 {file_id}");
+            }
+            if let Some(ms) = kcp.stream_elapsed_ms {
+                let _ = write!(title, "  +{:.1} s", ms as f64 / 1_000.0);
+            }
+            if let Some(rate) = kcp.throughput_mb_s {
+                let _ = write!(title, "  {rate:.2} MiB/s");
+            }
+            if let Some(pct) = kcp.quota_pct {
+                let _ = write!(title, "  配额 {pct}%");
+            }
+            if let Some(retransmits) = kcp.retransmits {
+                let _ = write!(title, "  重传 {retransmits} 段");
+            }
+        }
         let mut full = format!("{} {detail}\n{title}", row.level.label());
         if !row.file.is_empty() || row.line != 0 {
             let _ = write!(full, "\n{}:{}", row.file, row.line);
@@ -98,6 +115,14 @@ impl Line {
         }
         if let Some(link) = row.metrics.link {
             let _ = write!(full, " link={link:016x}");
+        }
+        if let Some(kcp) = row.metrics.kcp.as_deref() {
+            for (name, value) in kcp.samples() {
+                let _ = write!(full, " {name}={value:.3}");
+            }
+            for (name, value) in kcp.counters() {
+                let _ = write!(full, " {name}={value}");
+            }
         }
         for frame in &row.stack {
             let _ = write!(full, "\n{frame}");

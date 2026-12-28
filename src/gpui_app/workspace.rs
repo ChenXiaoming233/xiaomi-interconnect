@@ -246,7 +246,7 @@ impl InterconnectWorkspace {
             PageEvent::OpenRemoteFiles(id) => self.open_remote_files_for_device(id, cx),
             PageEvent::SendFiles(target) => self
                 .mishare
-                .update(cx, |page, cx| page.pick_and_send_files(target, cx)),
+                .update(cx, |page, cx| page.pick_and_send_files(target, Default::default(), cx)),
             PageEvent::OpenLogin => self.open_login_view(cx),
             PageEvent::CloseLogin => self.close_login_view(cx),
             PageEvent::OpenControl(tab, window) => {

@@ -14,6 +14,7 @@ use crate::{
         CHANNEL_PROTOCOL_RESPONSE_PEER_PORT,
     },
     driver_api::StopToken,
+    errors::{SdkError, SdkErrorCode},
     identity::{cert_enrol::DeviceIdentity, profile::account_hash_for_uid},
     netbus::routes::{accepted_response_ack, NetBusSessionEngine},
     session::ble_business::{
@@ -297,6 +298,7 @@ impl P2pDial<'_> {
             .preferred_client_join_action()
             .unwrap_or(P2pAction::JoinLegacySwitchSta);
         let mut protection = policy.begin_network_protection_for(action);
+        policy.require_lan_baseline(&protection)?;
         let mut user_switched_wifi = false;
         let _handshake = policy.begin_p2p_handshake();
         let association = policy.join_for_service(&self.request.service_name, false, config, &session_stop, &check)?;
@@ -329,14 +331,14 @@ impl P2pDial<'_> {
                     elapsed_ms = start.elapsed().as_millis() as u64,
                     "等待 P2P 业务端口超时"
                 );
-                bail!("等待 P2P 业务端口超时");
+                bail!(SdkError::new(SdkErrorCode::Timeout, "等待 P2P 业务端口超时"));
             }
             if !received && start.elapsed() >= opening.first_response_timeout {
                 tracing::warn!(
                     elapsed_ms = start.elapsed().as_millis() as u64,
                     "等待 P2P 控制响应超时"
                 );
-                bail!("等待 P2P 控制响应超时");
+                bail!(SdkError::new(SdkErrorCode::Timeout, "等待 P2P 控制响应超时"));
             }
             let msg = match control.receive_message(Duration::from_millis(250)) {
                 Ok(msg) => msg,
@@ -587,6 +589,7 @@ impl P2pDial<'_> {
         }
         let action = P2pAction::HostAutonomousGo;
         let mut protection = policy.begin_network_protection_for(action);
+        policy.require_lan_baseline(&protection)?;
         let mut user_switched_wifi = false;
         let _handshake = policy.begin_p2p_handshake();
 
@@ -596,7 +599,7 @@ impl P2pDial<'_> {
             check_network_protection(policy, &mut protection, action, &mut user_switched_wifi)?;
             let remaining = accept_deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                bail!("等待手机接入本机 Autonomous GO KCP 控制端口超时");
+                bail!(SdkError::new(SdkErrorCode::Timeout, "等待手机接入本机 Autonomous GO KCP 控制端口超时"));
             }
             match hosted
                 .listener
@@ -650,10 +653,10 @@ impl P2pDial<'_> {
             check()?;
             check_network_protection(policy, &mut protection, action, &mut user_switched_wifi)?;
             if start.elapsed() >= opening.port_timeout {
-                bail!("等待本地 Autonomous GO 业务数据端口超时");
+                bail!(SdkError::new(SdkErrorCode::Timeout, "等待本地 Autonomous GO 业务数据端口超时"));
             }
             if !received && start.elapsed() >= opening.first_response_timeout {
-                bail!("等待手机在本地 Autonomous GO 上发送物理同步超时");
+                bail!(SdkError::new(SdkErrorCode::Timeout, "等待手机在本地 Autonomous GO 上发送物理同步超时"));
             }
             let msg = match control.receive_message(Duration::from_millis(250)) {
                 Ok(msg) => msg,

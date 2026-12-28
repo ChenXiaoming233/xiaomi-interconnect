@@ -593,6 +593,12 @@ async fn interconnect_network_modes_advanced_switches_and_diagnostics_shortcut(
         WifiDirectMode::AllowSwitch
     );
 
+    click("settings-wifi-mode-concurrent", cx);
+    cx.condition(&view, |view, _| {
+        !view.setting_in_progress && view.pending_settings.is_empty()
+    }).await;
+    cx.run_until_parked();
+
     // 再继续向下滚动到「高级网络设置」卡片与诊断跳转入口可见。
     cx.simulate_event(ScrollEvent {
         position: panel.center(),
@@ -621,6 +627,18 @@ async fn interconnect_network_modes_advanced_switches_and_diagnostics_shortcut(
     assert!(adaptive.top() >= header.bottom());
     assert!(mirror.bottom() <= diag_entry.top());
     assert!(diag_entry.bottom() <= panel.bottom());
+
+    click("ctrl-prefer-lan-concurrent", cx);
+    cx.condition(&view, |view, _| {
+        !view.setting_in_progress && view.pending_settings.is_empty()
+    }).await;
+    cx.run_until_parked();
+    view.read_with(cx, |view, cx| {
+        let profile = view.snapshot(cx).device_profile;
+        assert!(!profile.network_advanced.prefer_lan_when_concurrent);
+        assert_eq!(profile.wifi_direct_mode, WifiDirectMode::ConcurrentOnly);
+        assert!(profile.preferences.prevent_wifi_switch);
+    });
 
     click("ctrl-adaptive-rate-limit", cx);
     click("ctrl-prioritize-mirror", cx);

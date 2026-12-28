@@ -236,6 +236,11 @@ pub trait WifiP2pDriver: Send + Sync + 'static {
     /// 主动失效驱动内部的能力探测与接口缓存（网络变更、休眠唤醒或自检前调用）。
     fn invalidate_probe_cache(&self) {}
 
+    /// 需要系统交互授权的独立客户端仅可由用户发起的出站任务使用，后台协商不得触发弹窗。
+    fn concurrent_join_requires_prompt(&self) -> bool {
+        false
+    }
+
     /// 通过独立虚拟 P2P 客户端接口以不切主网方式加入对端 GO 组；默认不支持。
     fn join_concurrent_group(
         &self,

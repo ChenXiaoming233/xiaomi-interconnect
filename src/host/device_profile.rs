@@ -81,6 +81,15 @@ pub struct MiShareProfile {
     pub target: &'static str,
 }
 
+/// 仅用于本批出站文件，不写入网络设置。直连授权绑定用户选择时的设备身份。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum MiShareSendMode {
+    #[default]
+    Auto,
+    /// 允许临时切离主 Wi-Fi 加入手机直连组，文件正文只能走 P2P。
+    P2pOnly { device_mode: DeviceMode, account_generation: u64 },
+}
+
 /// 禁止切网优先于异网许可。电脑和平板未设置时沿用旧版自动协商策略。
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct TransferPreferences {

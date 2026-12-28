@@ -13,7 +13,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
 use crate::application_api::{
-    AppClient, AppError, AppResult, ConfirmationReply, LoginSession, QrLoginSession,
+    AppClient, AppError, AppResult, ConfirmationReply, LoginSession, MiShareSendMode, QrLoginSession,
 };
 use crate::application_events::Domain;
 use crate::runtime::{Runtime, runtime_build_id};
@@ -902,7 +902,12 @@ async fn dispatch_request(
 
         // 互传领域
         RpcRequest::TransferSendFiles { target, paths } => {
-            let accepted = client.transfer().send_files(target, paths).await?;
+            let accepted = client.transfer().send_files(target, paths, MiShareSendMode::Auto).await?;
+            Ok(RpcResponse::AcceptedTransfers { ids: accepted.ids })
+        }
+        RpcRequest::TransferSendDirect { target, paths, device_mode, account_generation } => {
+            let mode = MiShareSendMode::P2pOnly { device_mode, account_generation };
+            let accepted = client.transfer().send_files(Some(target), paths, mode).await?;
             Ok(RpcResponse::AcceptedTransfers { ids: accepted.ids })
         }
         RpcRequest::TransferList => {

@@ -1,7 +1,7 @@
 //! 互传页的文件选择与任务操作。任务回调绑定传输 ID，筛选或重排后仍指向原文件。
 
 use super::MiShareView;
-use crate::application_api::{events::Domain, SystemApi};
+use crate::application_api::{events::Domain, MiShareSendMode, SystemApi};
 use crate::gpui_app::store::Confirmable;
 use gpui::{Context, PathPromptOptions};
 use std::collections::HashSet;
@@ -20,6 +20,8 @@ impl MiShareView {
         paths: Vec<PathBuf>,
         cx: &mut Context<Self>,
     ) {
+        // 其他程序送来的文件不能继承工作台内为另一批文件做出的选择。
+        self.take_send_mode();
         let mut seen = HashSet::new();
         let mut valid_files = Vec::new();
         let mut dir_count = 0usize;
@@ -61,48 +63,61 @@ impl MiShareView {
     }
 
     pub(super) fn clear_pending_send_files(&mut self, cx: &mut Context<Self>) {
-        if !self.pending_send_files.is_empty() {
-            self.pending_send_files.clear();
-            cx.notify();
-        }
+        self.take_send_mode();
+        self.pending_send_files.clear();
+        cx.notify();
     }
 
     pub(crate) fn pick_and_send_files(
         &mut self,
         target_override: Option<String>,
+        mode: MiShareSendMode,
         cx: &mut Context<Self>,
     ) {
         if self.busy_message(cx).is_some() {
             self.show_toast("正在发起互传，请稍候", cx);
             return;
         }
+        self.direct_prompt = None;
+        self.send_mode = mode;
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: true,
-            prompt: None,
+            prompt: (mode != MiShareSendMode::Auto).then(|| "直连发送".into()),
         });
         if target_override.is_some() {
             self.selected_mishare_device_id = target_override;
         }
         let target = self.selected_mishare_device_id.clone();
         let generation = self.last_account_generation;
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await {
-                let _ = this.update(cx, |this, cx| {
-                    if generation == this.last_account_generation {
-                        this.send_files_to_target(paths, target, cx);
+        cx.notify();
+        let prompt = cx.spawn(async move |this, cx| {
+            let selection = rx.await;
+            let _ = this.update(cx, |this, cx| {
+                if mode != MiShareSendMode::Auto {
+                    this.send_mode = MiShareSendMode::Auto;
+                    cx.notify();
+                }
+                if generation == this.last_account_generation {
+                    if let Ok(Ok(Some(paths))) = selection {
+                        this.send_files_to_target(paths, target, mode, cx);
                     }
-                });
-            }
-        })
-        .detach();
+                }
+            });
+        });
+        if mode == MiShareSendMode::Auto {
+            prompt.detach();
+        } else {
+            self.direct_prompt = Some(prompt);
+        }
     }
 
-    pub(crate) fn send_files_to_target(
+    pub(super) fn send_files_to_target(
         &mut self,
         paths: Vec<PathBuf>,
         target: Option<String>,
+        mode: MiShareSendMode,
         cx: &mut Context<Self>,
     ) {
         if paths.is_empty() {
@@ -112,16 +127,19 @@ impl MiShareView {
             self.show_toast("正在发起互传，请稍候", cx);
             return;
         }
-        let target = target
-            .or_else(|| self.selected_mishare_device_id.clone())
-            .or_else(|| super::default_mishare_device_id(&self.snapshot(cx).devices));
+        let target = match mode {
+            MiShareSendMode::Auto => target
+                .or_else(|| self.selected_mishare_device_id.clone())
+                .or_else(|| super::default_mishare_device_id(&self.snapshot(cx).devices)),
+            MiShareSendMode::P2pOnly { .. } => target,
+        };
         self.mishare_sending_target = target.clone();
         self.set_busy_message(Some(format!("正在发送 {} 个文件…", paths.len())), cx);
         cx.notify();
         let client = self.client.clone();
         let generation = self.last_account_generation;
         cx.spawn(async move |this, cx| {
-            let result = client.transfer().send_files(target, paths).await;
+            let result = client.transfer().send_files(target, paths, mode).await;
             let _ = this.update(cx, |this, cx| {
                 if generation != this.last_account_generation {
                     return;
@@ -131,7 +149,8 @@ impl MiShareView {
                 match result {
                     Ok(batch) => {
                         this.list.top();
-                        this.show_toast(format!("已发起 {} 个文件的互传", batch.ids.len()), cx);
+                        let action = if mode == MiShareSendMode::Auto { "互传" } else { "直连发送" };
+                        this.show_toast(format!("已发起 {} 个文件的{action}", batch.ids.len()), cx);
                     }
                     Err(error) => this.report_error("发起互传", error, cx),
                 }

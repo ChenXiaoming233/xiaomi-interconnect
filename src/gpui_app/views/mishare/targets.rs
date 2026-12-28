@@ -4,7 +4,7 @@ use super::device_card::{
     ui_device_card, ui_device_drop_card, ui_empty_device_card, CARD_HEIGHT_PX,
 };
 use super::{reveal::TargetGrid, MiShareView};
-use crate::application_api::AppSnapshot;
+use crate::application_api::{AppSnapshot, MiShareSendMode};
 use crate::gpui_app::components::{
     ui_button, ButtonSize, ButtonVariant, FONT_BODY_COMPACT, FONT_CAPTION,
 };
@@ -54,6 +54,7 @@ impl MiShareView {
         }
 
         let has_pending = !self.pending_send_files.is_empty();
+        let direct = self.send_mode != MiShareSendMode::Auto;
         let cards = visible.iter().map(|&idx| {
             let device = &snapshot.devices[idx];
             let drop_id = device.id.clone();
@@ -61,18 +62,19 @@ impl MiShareView {
                 ui_device_drop_card(idx, device, scale, palette)
             } else {
                 let pending = self.mishare_sending_target.as_deref() == Some(&device.id);
-                let button = send_button(idx, pending, has_pending, device.connected(), palette);
+                let button = send_button(idx, pending, has_pending, direct, device.connected(), palette);
                 ui_device_card(idx, device, button, scale, palette)
             };
             card.id(("mishare-target", idx))
                 .role(Role::Button)
-                .aria_label(format!("发送文件到{}", device.name))
+                .aria_label(if direct { format!("直连发送文件到{}，可能暂时断网", device.name) } else { format!("发送文件到{}", device.name) })
                 .drag_over::<ExternalPaths>(move |style, _, _, _| drop_highlight(style, palette))
                 .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
                     this.pending_send_files.clear();
                     this.list.top();
                     this.selected_mishare_device_id = Some(drop_id.clone());
-                    this.send_files_to_target(paths.paths().to_vec(), Some(drop_id.clone()), cx);
+                    let mode = this.take_send_mode();
+                    this.send_files_to_target(paths.paths().to_vec(), Some(drop_id.clone()), mode, cx);
                 }))
                 .when(!targets.compact, |card| {
                     let click_id = device.id.clone();
@@ -80,9 +82,10 @@ impl MiShareView {
                         if !this.pending_send_files.is_empty() {
                             let files = std::mem::take(&mut this.pending_send_files);
                             this.selected_mishare_device_id = Some(click_id.clone());
-                            this.send_files_to_target(files, Some(click_id.clone()), cx);
+                            let mode = this.take_send_mode();
+                            this.send_files_to_target(files, Some(click_id.clone()), mode, cx);
                         } else {
-                            this.pick_and_send_files(Some(click_id.clone()), cx);
+                            this.pick_and_send_files(Some(click_id.clone()), this.send_mode, cx);
                         }
                     }))
                 })
@@ -131,7 +134,7 @@ impl MiShareView {
                             .size(px(16.0))
                             .text_color(palette.text_secondary),
                     )
-                    .child("将文件拖到设备上发送"),
+                    .child(if direct { "将文件拖到设备上直连发送" } else { "将文件拖到设备上发送" }),
             )
             .child(grid)
     }
@@ -150,11 +153,12 @@ fn drop_highlight(style: StyleRefinement, palette: ThemePalette) -> StyleRefinem
 fn send_button(
     idx: usize,
     pending: bool,
-    has_pending_files: bool,
+    has_pending: bool,
+    direct: bool,
     connected: bool,
     palette: ThemePalette,
 ) -> Div {
-    let highlight = has_pending_files && connected && !pending;
+    let highlight = (has_pending || direct) && connected && !pending;
     let fg = if highlight {
         palette.accent
     } else if connected {
@@ -201,5 +205,5 @@ fn send_button(
                     icon.group_hover("mishare-device", move |style| style.text_color(accent))
                 }),
         )
-        .child(if pending { "发送中…" } else { "发送" })
+        .child(if pending { "发送中…" } else if direct { "直连发送" } else { "发送" })
 }

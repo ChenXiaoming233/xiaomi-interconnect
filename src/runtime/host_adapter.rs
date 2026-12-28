@@ -221,6 +221,19 @@ impl HostAdapter for ApplicationHostAdapter {
             || self.allow_p2p_action(service, peer_on_lan, P2pAction::JoinLegacySwitchSta)
     }
 
+    fn allow_explicit_direct_send(&self, service: &str, identity_revision: u64) -> bool {
+        let Some((settings, _)) = &self.transfer else { return false };
+        let Ok(config) = settings.read() else { return false };
+        // 仅授权本身份电脑发往手机的互传线路，投屏、入站和服务别名不能借用。
+        config.cross_device_flow_enabled
+            && config.network_direct.wifi_direct_mode(config.device_mode) != WifiDirectMode::LanOnly
+            && service == config.device_mode.mishare().target
+            && self.state.lock().is_ok_and(|state| {
+                state.identity_revision == identity_revision && state.account.is_some()
+                    && state.local_device.device_type == config.device_mode.device_type()
+            })
+    }
+
     fn allow_p2p_action(&self, service: &str, peer_on_lan: bool, action: P2pAction) -> bool {
         let switches_primary_wifi = self.p2p_switches_primary_wifi_for(action);
         self.allow_p2p_action_with_impact(service, peer_on_lan, action, switches_primary_wifi)

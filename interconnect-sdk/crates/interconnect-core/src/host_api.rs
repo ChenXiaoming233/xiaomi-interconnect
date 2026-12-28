@@ -98,6 +98,13 @@ pub trait HostAdapter: Send + Sync + 'static {
         true
     }
 
+    /// 用户为这次出站任务明确选择了直连，并允许必要时切离主 Wi-Fi。
+    /// 宿主须校验完整服务名和提交时的身份代次，未接入此授权的宿主一律拒绝。
+    /// 每次动作提交前会再次调用，不能缓存结果。仅局域网模式仍禁止直连。
+    fn allow_explicit_direct_send(&self, _service: &str, _identity_revision: u64) -> bool {
+        false
+    }
+
     /// 按具体 P2P 物理动作进行无阻塞准入判定；`LanOnly` 模式下强制拒绝一切 P2P 动作。
     fn allow_p2p_action(&self, service: &str, peer_on_lan: bool, _action: P2pAction) -> bool {
         if self.wifi_direct_mode() == WifiDirectMode::LanOnly {

@@ -4,11 +4,10 @@
 //! 保守回退为 `CapabilityState::Unsupported`，绝不 panic。
 
 use interconnect_core::driver_api::wifi_p2p::{
-    classify_linux_subsystem, compute_network_fingerprint, derive_linux_concurrency_from_combinations,
-    desensitized_adapter_fingerprint, parse_nl80211_interface_combinations, parse_sysfs_hex_id,
-    CapabilityState, ConnectivityState, NetworkInterfaceId, Nl80211InterfaceCombination,
-    PrimaryNetworkSnapshot, RouteInfo, WifiBand, WifiBusType, WifiConcurrencyCapabilities,
-    WifiConnectionState, WifiVendor,
+    classify_linux_subsystem, compute_network_fingerprint, desensitized_adapter_fingerprint,
+    parse_nl80211_interface_combinations, parse_sysfs_hex_id, ConnectivityState, NetworkInterfaceId,
+    Nl80211InterfaceCombination, PrimaryNetworkSnapshot, RouteInfo, WifiBand, WifiBusType,
+    WifiConcurrencyCapabilities, WifiConnectionState, WifiVendor,
 };
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
@@ -32,6 +31,13 @@ const NLMSG_NOOP: u16 = 1;
 const NLMSG_ERROR: u16 = 2;
 const NLMSG_DONE: u16 = 3;
 const NLA_TYPE_MASK: u16 = 0x3fff;
+
+/// 与并发能力快照对应的入组接口类型，不能在入组失败后自行替换。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ClientMode {
+    Managed,
+    P2p,
+}
 
 /// Netlink 套接字的 RAII 封装，确保退出时释放文件描述符。
 struct NetlinkSocket(libc::c_int);
@@ -427,10 +433,10 @@ fn parse_wiphy_bands(bands_payload: &[u8], out: &mut Vec<WifiBand>) {
 }
 
 /// 从一组 Netlink 响应报文中提取目标 wiphy 的接口组合与支持频段。
-/// 返回 `(是否收到 DONE/ERROR 终止包, 组合列表, 频段列表)`。
+/// 返回是否收到 DONE/ERROR 终止包。无法归属到目标网卡的响应不参与能力判断。
 fn extract_wiphy_from_packet(
     packet: &[u8],
-    target_wiphy: Option<u32>,
+    target_wiphy: u32,
     combos: &mut Vec<Nl80211InterfaceCombination>,
     bands: &mut Vec<WifiBand>,
 ) -> bool {
@@ -466,10 +472,8 @@ fn extract_wiphy_from_packet(
                 _ => {}
             }
         }
-        if let (Some(wanted), Some(actual)) = (target_wiphy, msg_wiphy) {
-            if wanted != actual {
-                continue;
-            }
+        if msg_wiphy != Some(target_wiphy) {
+            continue;
         }
         if let Some(raw) = combo_payload {
             combos.extend(parse_nl80211_interface_combinations(raw));
@@ -482,7 +486,7 @@ fn extract_wiphy_from_packet(
 }
 
 fn query_nl80211_wiphy_combinations(
-    wiphy_idx: Option<u32>,
+    wiphy_idx: u32,
 ) -> Option<(Vec<Nl80211InterfaceCombination>, Vec<WifiBand>)> {
     let socket = NetlinkSocket::open_generic()?;
     let mut ctrl_attrs = Vec::new();
@@ -496,9 +500,7 @@ fn query_nl80211_wiphy_combinations(
     let family_id = parse_ctrl_family_id(&buf[..n])?;
 
     let mut wiphy_attrs = Vec::new();
-    if let Some(idx) = wiphy_idx {
-        append_nla(&mut wiphy_attrs, NL80211_ATTR_WIPHY, &idx.to_ne_bytes());
-    }
+    append_nla(&mut wiphy_attrs, NL80211_ATTR_WIPHY, &wiphy_idx.to_ne_bytes());
     append_nla(&mut wiphy_attrs, NL80211_ATTR_SPLIT_WIPHY_DUMP, &[]);
     let wiphy_req = build_genl_message(
         family_id,
@@ -525,78 +527,72 @@ fn query_nl80211_wiphy_combinations(
     Some((combos, bands))
 }
 
-/// 探测指定 Linux 无线接口的硬件标识与 `nl80211` 并发能力画像。
-pub(super) fn probe_concurrency_capabilities(iface: Option<&str>) -> WifiConcurrencyCapabilities {
-    let owned_iface = iface
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .or_else(find_primary_wireless_interface);
-    let Some(iface_name) = owned_iface else {
-        return WifiConcurrencyCapabilities {
-            sta_go: CapabilityState::Unsupported,
-            sta_gc: CapabilityState::Unsupported,
-            dual_sta: CapabilityState::Unsupported,
-            same_channel: CapabilityState::Unsupported,
-            multi_channel: CapabilityState::Unsupported,
-            ..Default::default()
-        };
+fn concurrent_modes(
+    combos: &[Nl80211InterfaceCombination],
+    can_create_interface: bool,
+    native_available: bool,
+) -> (WifiConcurrencyCapabilities, Option<ClientMode>) {
+    let caps = WifiConcurrencyCapabilities::from_linux_combinations(combos, can_create_interface, native_available);
+    let mode = if caps.dual_sta.is_usable_for_concurrent() {
+        Some(ClientMode::Managed)
+    } else if caps.sta_gc.is_usable_for_concurrent() {
+        Some(ClientMode::P2p)
+    } else {
+        None
     };
+    (caps, mode)
+}
 
+/// 探测指定无线接口的并发能力与可用入组方式。无法确认所属物理网卡时禁用并发，
+/// 避免将其他网卡的接口组合用于主网。`native_available` 表示独立 P2P Device 后端就绪。
+pub(super) fn probe_concurrency_capabilities(
+    iface: Option<&str>,
+    can_create_interface: bool,
+    native_available: bool,
+) -> (WifiConcurrencyCapabilities, Option<ClientMode>) {
+    let detected;
+    let iface_name = match iface.filter(|s| !s.is_empty()) {
+        Some(name) => name,
+        None => {
+            let Some(name) = find_primary_wireless_interface() else {
+                return concurrent_modes(&[], can_create_interface, native_available);
+            };
+            detected = name;
+            &detected
+        }
+    };
     let (vendor, vendor_id, device_id, bus_type, driver_version, os_version) =
-        read_sysfs_hardware_identity(&iface_name);
+        read_sysfs_hardware_identity(iface_name);
     let adapter_fingerprint =
-        desensitized_adapter_fingerprint(vendor_id, device_id, bus_type, &iface_name);
+        desensitized_adapter_fingerprint(vendor_id, device_id, bus_type, iface_name);
 
-    let phy_idx = read_phy_index(&iface_name);
-    let (sta_go, sta_gc, same_channel, multi_channel, max_concurrent_channels, mut bands) =
-        match query_nl80211_wiphy_combinations(phy_idx) {
-            Some((combos, bands)) if !combos.is_empty() => {
-                let (sta_go, sta_gc, same_channel, multi_channel, max_ch) =
-                    derive_linux_concurrency_from_combinations(&combos);
-                (sta_go, sta_gc, same_channel, multi_channel, max_ch, bands)
-            }
-            Some((_, bands)) => (
-                CapabilityState::Unsupported,
-                CapabilityState::Unsupported,
-                CapabilityState::Unsupported,
-                CapabilityState::Unsupported,
-                None,
-                bands,
-            ),
-            None => (
-                CapabilityState::Unsupported,
-                CapabilityState::Unsupported,
-                CapabilityState::Unsupported,
-                CapabilityState::Unsupported,
-                None,
-                Vec::new(),
-            ),
-        };
+    let (combos, mut bands) = read_phy_index(iface_name)
+        .and_then(query_nl80211_wiphy_combinations)
+        .unwrap_or_default();
+    let (caps, mode) = concurrent_modes(&combos, can_create_interface, native_available);
 
     if bands.is_empty() {
-        if let Some(freq) = read_interface_frequency_mhz(&iface_name) {
+        if let Some(freq) = read_interface_frequency_mhz(iface_name) {
             if let Some(band) = WifiBand::from_frequency_mhz(freq) {
                 bands.push(band);
             }
         }
     }
 
-    WifiConcurrencyCapabilities {
-        vendor,
-        vendor_id,
-        device_id,
-        bus_type,
-        driver_version,
-        os_version,
-        adapter_fingerprint,
-        sta_go,
-        sta_gc,
-        dual_sta: CapabilityState::Unsupported,
-        same_channel,
-        multi_channel,
-        bands,
-        max_concurrent_channels,
-    }
+    (
+        WifiConcurrencyCapabilities {
+            vendor,
+            vendor_id,
+            device_id,
+            bus_type,
+            driver_version,
+            os_version,
+            adapter_fingerprint,
+            bands,
+            ..caps
+        },
+        mode,
+    )
 }
 
 /// 解析 `/proc/net/route` 文本并选取 metric 最小的启用默认路由（`Destination == 00000000`）。
@@ -679,6 +675,79 @@ pub(super) fn snapshot_primary_network(primary_iface: Option<&str>) -> Option<Pr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use interconnect_core::driver_api::wifi_p2p::CapabilityState::{Advertised, Unsupported};
+
+    const STA: u32 = 1 << 2;
+    const AP: u32 = 1 << 3;
+    const CLIENT: u32 = 1 << 8;
+    const GO: u32 = 1 << 9;
+    const DEVICE: u32 = 1 << 10;
+
+    fn native_combo() -> Nl80211InterfaceCombination {
+        Nl80211InterfaceCombination {
+            max_interfaces: 3,
+            num_different_channels: 2,
+            limits: vec![(1, STA), (1, CLIENT | GO), (1, DEVICE)],
+        }
+    }
+
+    #[test]
+    fn native_client_requires_backend_and_cannot_lend_mcc_to_ap() {
+        let combos = [
+            native_combo(),
+            Nl80211InterfaceCombination {
+                max_interfaces: 2,
+                num_different_channels: 1,
+                limits: vec![(1, STA), (1, AP)],
+            },
+        ];
+        let (caps, mode) = concurrent_modes(&combos, true, false);
+        assert_eq!(mode, None);
+        assert_eq!(caps.sta_gc, Unsupported);
+        assert_eq!(caps.sta_go, Advertised);
+        assert_eq!(caps.max_concurrent_channels, Some(1));
+
+        let (caps, mode) = concurrent_modes(&combos, true, true);
+        assert_eq!(mode, Some(ClientMode::P2p));
+        assert_eq!(caps.sta_gc, Advertised);
+        assert_eq!(caps.dual_sta, Unsupported);
+        assert_eq!(caps.sta_go, Advertised);
+        assert_eq!(caps.same_channel, Advertised);
+        assert_eq!(caps.multi_channel, Unsupported);
+        assert_eq!(caps.max_concurrent_channels, Some(1));
+
+        let (caps, mode) = concurrent_modes(&combos, false, true);
+        assert_eq!(mode, Some(ClientMode::P2p));
+        assert_eq!(caps.sta_go, Unsupported);
+        assert_eq!(caps.multi_channel, Advertised);
+        assert_eq!(caps.max_concurrent_channels, Some(2));
+    }
+
+    #[test]
+    fn dual_managed_takes_priority_even_when_native_has_more_channels() {
+        let combos = [
+            native_combo(),
+            Nl80211InterfaceCombination {
+                max_interfaces: 2,
+                num_different_channels: 1,
+                limits: vec![(2, STA)],
+            },
+        ];
+        for available in [false, true] {
+            let (caps, mode) = concurrent_modes(&combos, true, available);
+            assert_eq!(mode, Some(ClientMode::Managed));
+            assert_eq!(caps.sta_gc, Advertised);
+            assert_eq!(caps.dual_sta, Advertised);
+            assert_eq!(caps.multi_channel, Unsupported);
+            assert_eq!(caps.max_concurrent_channels, Some(1));
+        }
+        let (caps, mode) = concurrent_modes(&combos, false, false);
+        assert_eq!(mode, None);
+        assert_eq!(caps.sta_gc, Unsupported);
+        let (caps, mode) = concurrent_modes(&combos, false, true);
+        assert_eq!(mode, Some(ClientMode::P2p));
+        assert_eq!(caps.dual_sta, Unsupported);
+    }
 
     #[test]
     fn parse_proc_net_route_picks_lowest_metric_up_default_route() {

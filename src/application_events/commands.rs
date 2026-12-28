@@ -11,7 +11,7 @@ macro_rules! command_names {
             Device => [DeviceCloudPeers, DeviceSnapshot],
             Clipboard => [ClipboardHistoryPage, ClipboardWriteText, ClipboardCopyItem,
                 ClipboardToggleFavorite, ClipboardDeleteRecord, ClipboardClearHistory],
-            SendFiles => [TransferSendFiles, OpenMiShareSend],
+            SendFiles => [TransferSendFiles, TransferSendDirect, OpenMiShareSend],
             Transfer => [TransferList, TransferTask, TransferClear, TransferCancel, TransferRemove],
             Confirm => [TransferReplyReceivePrompt],
             Mirror => [MirrorSnapshot, MirrorStopDevice, MirrorCloseSession, MirrorNavigate,

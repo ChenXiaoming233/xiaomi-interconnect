@@ -46,6 +46,8 @@ impl Fixture {
         if runtime.device_mode() == DeviceMode::XiaomiPc {
             let profile = runtime.existing_profile(DeviceMode::XiaomiPc, ACCOUNT).unwrap();
             runtime.bind_profile(&profile).unwrap();
+            // 隔离环境跳过在线身份引导，按已绑定账号同步引导成功时的发现凭据。
+            *runtime.account.same_account_hash.lock().unwrap() = Some(runtime.sdk_host.snapshot().account.unwrap().account_hash);
             runtime.transport.client.mark_identity_ready();
         }
         runtime
@@ -68,6 +70,41 @@ fn token(uid: &str) -> ServiceToken {
         pass_token: None,
         user_name: None,
     }
+}
+
+#[test]
+fn single_batch_direct_grant_is_specific_to_the_current_outbound_identity() {
+    let fixture = Fixture::new();
+    fixture.prepare(DeviceMode::XiaomiPc, ACCOUNT, 4);
+    fixture.prepare(DeviceMode::MacBook, ACCOUNT, 14);
+    let runtime = fixture.open();
+    let host = &runtime.sdk_host;
+    let pc = DeviceMode::XiaomiPc.mishare().target;
+    let mac = DeviceMode::MacBook.mishare().target;
+    let revision = host.snapshot().identity_revision;
+    assert!(host.allow_explicit_direct_send(pc, revision));
+    assert!(!host.allow_p2p_upgrade(pc, true));
+    for service in [mac, "pcmanager:miLyraShareTransfer", "fixture:miShareBasic",
+        crate::services::mirror::protocol::MIRROR_CAST_FULL_SERVICE_NAME] {
+        assert!(!host.allow_explicit_direct_send(service, revision));
+    }
+    let policy = runtime.p2p_policy.for_explicit_direct_send(pc, revision).unwrap();
+    let parent = interconnect_core::driver_api::StopToken::default();
+    let queued = policy.register_active_p2p_session(&parent);
+    runtime.set_wifi_direct_mode(DeviceMode::XiaomiPc, WifiDirectMode::LanOnly).unwrap();
+    assert!(!policy.service_upgrade_allowed(pc, true));
+    runtime.set_wifi_direct_mode(DeviceMode::XiaomiPc, WifiDirectMode::ConcurrentOnly).unwrap();
+    assert!(queued.is_stopped() && !parent.is_stopped());
+    runtime.set_device_mode(DeviceMode::MacBook).unwrap();
+    runtime.set_wifi_direct_mode(DeviceMode::MacBook, WifiDirectMode::ConcurrentOnly).unwrap();
+    assert!(!policy.service_upgrade_allowed(pc, false));
+    assert!(!host.allow_explicit_direct_send(mac, revision));
+    assert!(host.allow_explicit_direct_send(mac, host.snapshot().identity_revision));
+    runtime.set_device_mode(DeviceMode::XiaomiPc).unwrap();
+    assert!(!policy.service_upgrade_allowed(pc, false));
+    assert!(host.allow_explicit_direct_send(pc, host.snapshot().identity_revision));
+    assert_eq!(runtime.p2p_driver.join_stats(), (0, 0));
+    runtime.shutdown_daemon_runtime();
 }
 
 #[test]

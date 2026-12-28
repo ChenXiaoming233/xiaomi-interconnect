@@ -534,19 +534,24 @@ pub struct WifiChannelPlan {
 ### 7.2 Linux
 
 #### 协议适配纠偏与双后端架构
-小米手机下发的 `WifiP2pConfig` 是明文 `DIRECT-xx` SSID + WPA2-PSK 口令（Legacy/Autonomous GO 模型），而 NetworkManager 原生 D-Bus `NMDeviceWifiP2P` 接口走的是标准 Wi-Fi Direct WPS/GO Negotiation 流程（会触发手机端 WPS 弹窗且与明文口令入组模型不兼容）。因此 Linux 采用与 Windows 对称的双后端设计：
+手机通过认证通道下发 `DIRECT-xx` SSID 和 WPA2-PSK 口令。[NetworkManager 1.54.3 的 P2P 接口](https://github.com/NetworkManager/NetworkManager/blob/1.54.3/src/core/supplicant/nm-supplicant-interface.c#L2958-L2984) 使用 WPS 和角色协商，不能直接消费这份凭据。
 
 ```text
 LinuxWifiP2pDriver
 ├── ConcurrentP2pBackend（默认不断网优先）
 │   ├── nl80211 Netlink 能力探测（解析 NL80211_ATTR_INTERFACE_COMBINATIONS）
 │   ├── 独立虚拟 GO/AP 接口（锁定主 STA 同信道实现 SCC，配置 ipv4.never-default=yes 与 ipv4.ignore-auto-dns=yes）
-│   └── 独立虚拟客户端接口（仅在组合表明确支持双 managed / P2P_CLIENT 时启用）
-└── LegacyWifiBackend（仅 AllowSwitch 授权时启用）
+│   ├── 独立 managed 客户端（要求双 managed 组合和创建接口的权限）
+│   └── 原生 P2P 客户端（要求同一组合容纳 STA、P2P_CLIENT、P2P_DEVICE）
+└── LegacyWifiBackend（切换主网须获模式或本次显式授权）
     └── 现有 nmcli 临时连接与原连接 UUID 恢复（interconnect-driver-linux/src/wifi_p2p/native.rs）
 ```
 
 通过 `nl80211` 解析并校验：`interface_combinations`、`max_interfaces`、`num_different_channels`、`NL80211_IFTYPE_STATION`、`NL80211_IFTYPE_AP` / `NL80211_IFTYPE_P2P_GO`、`NL80211_IFTYPE_P2P_CLIENT`。任何并发虚拟接口获得 IPv4 后，强制禁止接管系统默认路由与 `/etc/resolv.conf` DNS。
+
+原生入组需要 `wpa_supplicant` 的独立 `p2p-dev` 控制端点、`iw`、`ip`、Polkit 和随包提供的 `xiaomi-p2p-client`。`advertised` 表示可以申请本次入组，仍需系统授权及手机实际准入。只有用户发起的出站互传可以弹出系统授权框。拒绝或超时后，同网普通发送仅在尚未提交文件请求时使用已有认证 WLAN，显式直连终止。
+
+辅助程序通过控制套接字提交一次客户端组模板，不保存配置，不在主接口执行 `SELECT_NETWORK`。关联完成后校验组、信道和有效 BSSID，只在新增组接口配置本机地址与指向组主的主机路由。取消、失败和会话结束通过关闭管道释放本次组。验证时需区分收到入组参数、独立接口关联、KCP 控制连接和文件正文完成四个阶段。
 
 ### 7.3 macOS
 

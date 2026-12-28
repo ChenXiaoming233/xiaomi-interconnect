@@ -437,10 +437,10 @@ const NL80211_IFACE_LIMIT_TYPES: u16 = 2;
 
 const NL80211_IFTYPE_STATION: u32 = 2;
 const NL80211_IFTYPE_AP: u32 = 3;
-#[cfg(test)]
 const NL80211_IFTYPE_P2P_CLIENT: u32 = 8;
 #[cfg(test)]
 const NL80211_IFTYPE_P2P_GO: u32 = 9;
+const NL80211_IFTYPE_P2P_DEVICE: u32 = 10;
 
 fn iter_nlattrs(mut payload: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
     std::iter::from_fn(move || {
@@ -522,32 +522,78 @@ pub fn parse_nl80211_interface_combinations(nla_payload: &[u8]) -> Vec<Nl80211In
     combos
 }
 
-fn combo_supports_pair(combo: &Nl80211InterfaceCombination, mask_a: u32, mask_b: u32) -> bool {
-    if combo.max_interfaces < 2 {
-        return false;
-    }
-    for (idx_a, &(max_a, types_a)) in combo.limits.iter().enumerate() {
-        if max_a == 0 || (types_a & mask_a) == 0 {
-            continue;
+impl Nl80211InterfaceCombination {
+    /// 每个角色占一个接口。同一 limit 内的类型共享额度，双 managed 也要扣两次。
+    fn supports(&self, roles: &[u32]) -> bool {
+        if usize::from(self.max_interfaces) < roles.len() {
+            return false;
         }
-        // 同一条 limit 条目同时允许两种角色且额度 >= 2。
-        if max_a >= 2 && (types_a & mask_b) != 0 {
-            return true;
-        }
-        // 两条不同 limit 条目分别承载两种角色。
-        for (idx_b, &(max_b, types_b)) in combo.limits.iter().enumerate() {
-            if idx_a != idx_b && max_b >= 1 && (types_b & mask_b) != 0 {
-                return true;
+        let mut covered = 0;
+        for &(max, types) in &self.limits {
+            let used = roles.iter().filter(|&&role| types & role != 0).count();
+            if used > usize::from(max) {
+                return false;
             }
+            covered |= types;
+        }
+        roles.iter().all(|&role| covered & role != 0)
+    }
+}
+
+impl WifiConcurrencyCapabilities {
+    /// 仅推导 Linux 驱动可执行的并发动作与信道上限，硬件标识与频段由探测端补充。
+    /// `can_create_interface` 表示有权直接创建 AP 或第二个 managed 接口；原生入组独立判断。
+    pub fn from_linux_combinations(
+        combos: &[Nl80211InterfaceCombination],
+        can_create_interface: bool,
+        native_available: bool,
+    ) -> Self {
+        let sta = 1 << NL80211_IFTYPE_STATION;
+        let ap = 1 << NL80211_IFTYPE_AP;
+        let client = 1 << NL80211_IFTYPE_P2P_CLIENT;
+        let device = 1 << NL80211_IFTYPE_P2P_DEVICE;
+        let channels_for = |roles: &[u32]| {
+            combos
+                .iter()
+                .filter(|combo| combo.supports(roles))
+                .map(|combo| combo.num_different_channels)
+                .max()
+        };
+
+        // 建组实际创建 __ap，单独的 P2P_GO 声明不能替代 AP。入组优先沿用双 managed。
+        let go = can_create_interface.then(|| channels_for(&[sta, ap])).flatten();
+        let managed = can_create_interface.then(|| channels_for(&[sta, sta])).flatten();
+        let gc = match managed {
+            None if native_available => channels_for(&[sta, client, device]),
+            _ => managed,
+        };
+        // 信道字段由建组与入组共用，只公布各可用动作都能满足的上限。
+        // 组合中的 0 表示没有给出上限，不能借用另一动作的多信道声明。
+        let channels = go.into_iter().chain(gc).min();
+        let advertised = |supported| {
+            if supported {
+                CapabilityState::Advertised
+            } else {
+                CapabilityState::Unsupported
+            }
+        };
+        Self {
+            sta_go: advertised(go.is_some()),
+            sta_gc: advertised(gc.is_some()),
+            dual_sta: advertised(managed.is_some()),
+            same_channel: advertised(channels.is_some()),
+            multi_channel: advertised(channels.is_some_and(|n| n >= 2)),
+            max_concurrent_channels: channels.filter(|&n| n > 0),
+            ..Default::default()
         }
     }
-    false
 }
 
 /// 根据 Linux `nl80211` 接口组合推导 `(sta_go, sta_gc, same_channel, multi_channel, max_concurrent_channels)`。
 ///
-/// 组合列表为空时保守返回全 `Unknown` 与 `None`；非空时将已声明的并发能力标为 `Advertised`，
-/// 绝不直接跳过实测标为 `Verified`。
+/// 保留仅使用 AP 与双 managed 的调用语义。原生入组需另用
+/// [`WifiConcurrencyCapabilities::from_linux_combinations`] 提供后端就绪状态。
+/// 组合列表为空时保守返回全 `Unknown` 与 `None`。
 pub fn derive_linux_concurrency_from_combinations(
     combos: &[Nl80211InterfaceCombination],
 ) -> (
@@ -567,63 +613,14 @@ pub fn derive_linux_concurrency_from_combinations(
         );
     }
 
-    let sta_bit = 1u32 << NL80211_IFTYPE_STATION;
-    let ap_bit = 1u32 << NL80211_IFTYPE_AP;
-
-    let mut supports_sta_go = false;
-    let mut supports_sta_gc = false;
-    let mut max_concurrent_channels: Option<u8> = None;
-
-    for combo in combos {
-        // 严格按 Linux 并发驱动实际创建的接口类型判断：
-        // - 并发 GO 创建 `iw ... type __ap`（`NL80211_IFTYPE_AP`），不与 `P2P_GO` 混用；
-        // - 并发 GC 创建 `iw ... type managed`（`NL80211_IFTYPE_STATION`），不与 `P2P_CLIENT` 混用。
-        let is_sta_go = combo_supports_pair(combo, sta_bit, ap_bit);
-        let is_sta_gc = combo_supports_pair(combo, sta_bit, sta_bit);
-        if is_sta_go {
-            supports_sta_go = true;
-        }
-        if is_sta_gc {
-            supports_sta_gc = true;
-        }
-        if (is_sta_go || is_sta_gc) && combo.num_different_channels > 0 {
-            max_concurrent_channels = Some(
-                max_concurrent_channels
-                    .map_or(combo.num_different_channels, |prev| {
-                        prev.max(combo.num_different_channels)
-                    }),
-            );
-        }
-    }
-
-    let sta_go = if supports_sta_go {
-        CapabilityState::Advertised
-    } else {
-        CapabilityState::Unsupported
-    };
-    let sta_gc = if supports_sta_gc {
-        CapabilityState::Advertised
-    } else {
-        CapabilityState::Unsupported
-    };
-    let any_concurrent = supports_sta_go || supports_sta_gc;
-    let same_channel = if any_concurrent {
-        CapabilityState::Advertised
-    } else {
-        CapabilityState::Unsupported
-    };
-    let multi_channel = if any_concurrent && max_concurrent_channels.is_some_and(|n| n >= 2) {
-        CapabilityState::Advertised
-    } else {
-        CapabilityState::Unsupported
-    };
+    let caps = WifiConcurrencyCapabilities::from_linux_combinations(combos, true, false);
 
     (
-        sta_go,
-        sta_gc,
-        same_channel,
-        multi_channel,
-        max_concurrent_channels,
+        caps.sta_go,
+        caps.sta_gc,
+        caps.same_channel,
+        caps.multi_channel,
+        caps.max_concurrent_channels,
     )
 }
 
@@ -765,6 +762,59 @@ mod tests {
         assert_eq!(same_ch, CapabilityState::Advertised);
         assert_eq!(multi_ch, CapabilityState::Advertised);
         assert_eq!(max_ch, Some(2));
+    }
+
+    #[test]
+    fn nl80211_native_client_requires_three_slots_in_one_combination() {
+        let sta = 1 << NL80211_IFTYPE_STATION;
+        let client = 1 << NL80211_IFTYPE_P2P_CLIENT;
+        let device = 1 << NL80211_IFTYPE_P2P_DEVICE;
+        let combo = |max_interfaces, limits| Nl80211InterfaceCombination {
+            max_interfaces,
+            num_different_channels: 2,
+            limits,
+        };
+        let invalid = [
+            combo(2, vec![(1, sta), (1, client), (1, device)]),
+            combo(3, vec![(1, sta | client), (1, device)]),
+            combo(3, vec![(1, sta), (1, client | device)]),
+            combo(3, vec![(1, sta | device), (1, client)]),
+            combo(3, vec![(1, sta), (1, client)]),
+            combo(3, vec![(1, sta), (1, device), (1, 1 << NL80211_IFTYPE_P2P_GO)]),
+        ];
+        let caps = WifiConcurrencyCapabilities::from_linux_combinations(&invalid, true, true);
+        assert_eq!(caps.sta_gc, CapabilityState::Unsupported);
+        assert_eq!(caps.sta_go, CapabilityState::Unsupported);
+        assert_eq!(caps.max_concurrent_channels, None);
+
+        let shared = combo(3, vec![(1, sta), (2, client | device)]);
+        let caps = WifiConcurrencyCapabilities::from_linux_combinations(&[shared], false, true);
+        assert_eq!(caps.sta_gc, CapabilityState::Advertised);
+        assert_eq!(caps.dual_sta, CapabilityState::Unsupported);
+        assert_eq!(caps.multi_channel, CapabilityState::Advertised);
+        assert_eq!(caps.max_concurrent_channels, Some(2));
+    }
+
+    #[test]
+    fn nl80211_managed_and_ap_share_only_their_common_channel_budget() {
+        let sta = 1 << NL80211_IFTYPE_STATION;
+        let ap = 1 << NL80211_IFTYPE_AP;
+        let combos = [
+            Nl80211InterfaceCombination {
+                max_interfaces: 2,
+                num_different_channels: 2,
+                limits: vec![(1, sta), (1, ap)],
+            },
+            Nl80211InterfaceCombination {
+                max_interfaces: 2,
+                num_different_channels: 1,
+                limits: vec![(2, sta)],
+            },
+        ];
+        let (go, gc, _, mcc, max) = derive_linux_concurrency_from_combinations(&combos);
+        assert_eq!((go, gc), (CapabilityState::Advertised, CapabilityState::Advertised));
+        assert_eq!(mcc, CapabilityState::Unsupported);
+        assert_eq!(max, Some(1));
     }
 
     #[test]

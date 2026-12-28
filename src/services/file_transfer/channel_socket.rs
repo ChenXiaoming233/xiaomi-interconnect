@@ -388,9 +388,11 @@ pub(crate) fn serve_mishare_stream(
                             tag = %meta.tag,
                             "Receiving MiShare Packet::FromFile stream over Continuity Channel"
                         );
-                        let dest_path = verified_file::receive(
-                            &mut stream, &transfer, &meta, &transfer_id, &file_name, &expected_hash,
-                        )?;
+                        let dest_path = crate::host::logging::with_transfer_link(&transfer_id, || {
+                            verified_file::receive(
+                                &mut stream, &transfer, &meta, &transfer_id, &file_name, &expected_hash,
+                            )
+                        })?;
                         let final_sz = expected_len as i64;
                         let _ =
                             crate::services::file_transfer::postprocess_received_file(&dest_path);

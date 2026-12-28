@@ -192,6 +192,13 @@ pub(crate) enum RpcRequest {
         target: Option<String>,
         paths: Vec<PathBuf>,
     },
+    /// 使用独立命令，避免旧后台忽略新增字段后按普通发送处理本次直连。
+    TransferSendDirect {
+        target: String,
+        paths: Vec<PathBuf>,
+        device_mode: DeviceMode,
+        account_generation: u64,
+    },
     TransferList,
     TransferTask {
         id: String,

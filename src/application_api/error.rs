@@ -72,6 +72,7 @@ impl AppError {
             "invalid_device_name" | "invalid_file" | "invalid_params" | "ambiguous_device" => {
                 Self::InvalidInput
             }
+            "mishare_direct_unavailable" => Self::PreconditionFailed(message),
             "macbook_credentials_missing" => {
                 let detail = if message.trim().is_empty() {
                     "尚未申请 MacBook 独立证书，请先在下方申请独立证书后再切换".to_string()

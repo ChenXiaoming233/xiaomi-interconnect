@@ -1,8 +1,10 @@
 //! Linux 原生 Wi-Fi P2P 驱动，组合 `nl80211` 并发后端与 `nmcli` 传统入组后端。
 
+mod client_request;
 mod concurrent_go;
 mod native;
 mod nl80211;
+mod p2p_client;
 
 use interconnect_core::driver_api::{wifi_p2p::*, StopToken};
 use std::net::Ipv4Addr;
@@ -13,13 +15,21 @@ use std::time::{Duration, Instant};
 const DEFAULT_P2P_CLIENT_IP: Ipv4Addr = Ipv4Addr::new(192, 168, 49, 2);
 const PROBE_CACHE_TTL: Duration = Duration::from_secs(60);
 
+#[derive(Clone)]
+struct ConcurrencyProbe {
+    at: Instant,
+    primary: String,
+    caps: WifiConcurrencyCapabilities,
+    client: Option<nl80211::ClientMode>,
+}
+
 /// 驱动实例持有并发后端、能力快照、扫描抑制开关与诊断记录。
 #[derive(Default)]
 pub struct LinuxWifiP2pDriver {
     diagnostics: P2pDiagnostics,
     concurrent: concurrent_go::ConcurrentP2pBackend,
     background_scan_suppressed: AtomicBool,
-    cached_concurrency: Mutex<Option<(Instant, WifiConcurrencyCapabilities)>>,
+    cached_concurrency: Mutex<Option<ConcurrencyProbe>>,
 }
 
 impl LinuxWifiP2pDriver {
@@ -36,6 +46,26 @@ impl LinuxWifiP2pDriver {
     /// 返回 `(累计加入尝试次数, 累计失败次数)`。
     pub fn join_stats(&self) -> (u64, u64) {
         self.diagnostics.join_stats()
+    }
+
+    fn concurrency_probe(&self) -> ConcurrencyProbe {
+        let mut cache = self.cached_concurrency.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(probe) = cache.as_ref().filter(|entry| entry.at.elapsed() < PROBE_CACHE_TTL) {
+            return probe.clone();
+        }
+        let status = self.status();
+        let primary = status.interface();
+        let (direct, native) = p2p_client::probe(primary);
+        let (caps, client) = nl80211::probe_concurrency_capabilities(Some(primary), direct, native);
+        match client {
+            Some(nl80211::ClientMode::P2p) => tracing::debug!("Linux 原生 P2P 客户端可申请单次系统授权"),
+            Some(nl80211::ClientMode::Managed) => tracing::debug!("Linux 并发客户端可使用独立 managed 接口"),
+            None if !native && !direct => tracing::debug!("Linux 并发客户端缺少可用的独立接口后端或系统授权"),
+            None => tracing::debug!("Linux 无线接口组合不支持当前客户端后端"),
+        }
+        let probe = ConcurrencyProbe { at: Instant::now(), primary: primary.into(), caps, client };
+        *cache = Some(probe.clone());
+        probe
     }
 }
 
@@ -79,20 +109,11 @@ impl WifiP2pDriver for LinuxWifiP2pDriver {
     }
 
     fn concurrency_capabilities(&self) -> WifiConcurrencyCapabilities {
-        let mut cache = self
-            .cached_concurrency
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        if let Some((at, caps)) = cache.as_ref() {
-            if at.elapsed() < PROBE_CACHE_TTL {
-                return caps.clone();
-            }
-        }
-        let status = self.status();
-        let iface = (!status.interface().is_empty()).then_some(status.interface());
-        let caps = nl80211::probe_concurrency_capabilities(iface);
-        *cache = Some((Instant::now(), caps.clone()));
-        caps
+        self.concurrency_probe().caps
+    }
+
+    fn concurrent_join_requires_prompt(&self) -> bool {
+        self.concurrency_probe().client == Some(nl80211::ClientMode::P2p)
     }
 
     fn switches_primary_wifi_for(&self, action: P2pAction) -> bool {
@@ -149,10 +170,18 @@ impl WifiP2pDriver for LinuxWifiP2pDriver {
         active: &dyn Fn() -> bool,
     ) -> anyhow::Result<P2pAssociation> {
         anyhow::ensure!(active(), "并发入组许可已撤销");
-        let caps = self.concurrency_capabilities();
+        let probe = self.concurrency_probe();
         self.diagnostics.join_recorded(cfg, stop, |cfg, stop| {
             anyhow::ensure!(active(), "并发入组许可已撤销");
-            self.concurrent.join_concurrent_group(cfg, &caps, stop.clone())
+            match probe.client {
+                Some(nl80211::ClientMode::P2p) => p2p_client::join(
+                    cfg, &probe.primary, probe.caps.multi_channel.is_usable_for_concurrent(), stop, active,
+                ),
+                Some(nl80211::ClientMode::Managed) => self.concurrent.join_concurrent_group(
+                    cfg, &probe.primary, stop, active,
+                ),
+                None => Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "并发入组后端已不可用").into()),
+            }
         })
     }
 

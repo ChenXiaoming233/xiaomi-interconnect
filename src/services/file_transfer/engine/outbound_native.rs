@@ -293,7 +293,7 @@ impl FileTransferEngine {
         if stream.rate_coordinator().is_none() {
             stream.set_rate_coordinator(self.rate_coordinator());
         }
-        let stream_result = stream.send_from_reader_with_hooks(
+        let send = || stream.send_from_reader_with_hooks(
             &mut reader,
             expected,
             &permit,
@@ -340,6 +340,7 @@ impl FileTransferEngine {
                 Ok(())
             },
         );
+        let stream_result = crate::host::logging::with_transfer_link(transfer_id, send);
         if let Err(error) = stream_result {
             if !self.is_cancelled(transfer_id)
                 && stream.is_open()

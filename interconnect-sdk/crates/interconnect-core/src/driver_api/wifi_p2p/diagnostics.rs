@@ -328,9 +328,8 @@ impl P2pDiagnostics {
                 Ok(association)
             });
         let (result, error) = match &outcome {
-            Ok(association) => {
-                info!(local_ip = %association.local_addr, elapsed_ms = started.elapsed().as_millis() as u64,
-                    "Joined phone's Wi-Fi Direct P2P Group Owner");
+            Ok(_) => {
+                info!(elapsed_ms = started.elapsed().as_millis() as u64, "已加入手机 Wi-Fi Direct 组");
                 (P2pJoinResult::Ok, String::new())
             }
             Err(err) => {
@@ -340,11 +339,11 @@ impl P2pDiagnostics {
                     .map(|typed| typed.result)
                     .unwrap_or(P2pJoinResult::Aborted);
                 let mut message = format!("{err:#}");
-                // Native 命令错误可能包含调用参数，诊断记录不保留口令。
+                // 最近一次诊断仅供进程内查询，日志不得包含网络参数和系统错误原文。
                 if !cfg.pwd.is_empty() {
                     message = message.replace(&cfg.pwd, "[redacted]");
                 }
-                warn!(result = result.as_str(), error = %message, "Failed to join phone's Wi-Fi Direct P2P Group Owner");
+                warn!(result = result.as_str(), "加入手机 Wi-Fi Direct 组失败");
                 (result, message)
             }
         };

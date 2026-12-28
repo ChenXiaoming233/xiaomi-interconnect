@@ -3,6 +3,7 @@
 //! 每份手机配置只激活一次，避免旧 SSID 的重复关联占用无线网卡。
 //! 已知 SSID 直接交给 NetworkManager 定向探测，不在激活前等待全频段扫描。
 
+use super::{client_request::valid_bssid, nl80211::frequency_to_band_and_channel};
 use super::{P2pSessionToken, DEFAULT_P2P_CLIENT_IP};
 use anyhow::{bail, Context, Result};
 use interconnect_core::driver_api::wifi_p2p::P2pJoinConfig;
@@ -254,35 +255,6 @@ fn active_wifi_on_iface(text: &str, target_iface: &str) -> Option<String> {
     })
 }
 
-fn valid_bssid(value: &str) -> bool {
-    let bytes: Option<Vec<u8>> = value
-        .split(':')
-        .map(|part| {
-            (part.len() == 2)
-                .then(|| u8::from_str_radix(part, 16).ok())
-                .flatten()
-        })
-        .collect();
-    bytes.is_some_and(|bytes| {
-        bytes.len() == 6 && bytes[0] & 1 == 0 && bytes.iter().any(|&byte| byte != 0)
-    })
-}
-
-/// 仅识别明确的 2.4/5 GHz 频道或 MHz 频率；未知值不限制频段，交由驱动发现。
-fn band_and_channel(value: u32) -> Option<(&'static str, u32)> {
-    let channel = match value {
-        2412..=2472 if (value - 2407) % 5 == 0 => (value - 2407) / 5,
-        2484 => 14,
-        5180..=5885 if value % 5 == 0 => (value - 5000) / 5,
-        _ => value,
-    };
-    match channel {
-        1..=14 => Some(("bg", channel)),
-        36..=177 => Some(("a", channel)),
-        _ => None,
-    }
-}
-
 #[allow(dead_code)]
 pub(super) fn connect(
     cfg: &P2pJoinConfig,
@@ -386,7 +358,7 @@ fn activate_staged(
     };
     // NetworkManager 的 hidden 选项允许对已知 SSID 定向探测；不等待扫描缓存更新。
     // 仅本次临时 profile 保持协商时的 MAC，不修改用户已有的连接配置。
-    let band_channel = band_and_channel(cfg.channel);
+    let band_channel = frequency_to_band_and_channel(cfg.channel);
     let channel = band_channel
         .map(|(_, channel)| channel.to_string())
         .unwrap_or_default();
@@ -764,11 +736,11 @@ mod tests {
             (149, 5745, "a"),
             (161, 5805, "a"),
         ] {
-            assert_eq!(band_and_channel(channel), Some((band, channel)));
-            assert_eq!(band_and_channel(frequency), Some((band, channel)));
+            assert_eq!(frequency_to_band_and_channel(channel), Some((band, channel)));
+            assert_eq!(frequency_to_band_and_channel(frequency), Some((band, channel)));
         }
         for value in [0, 18, 200, 2413, 6000] {
-            assert!(band_and_channel(value).is_none());
+            assert!(frequency_to_band_and_channel(value).is_none());
         }
     }
 

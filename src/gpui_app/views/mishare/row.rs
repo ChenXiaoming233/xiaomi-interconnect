@@ -49,6 +49,9 @@ fn metadata(item: &MiShareTransferView, palette: ThemePalette) -> Div {
         .items_center()
         .gap_1()
         .child(div().min_w_0().truncate().child(direction(item)))
+        .when(!item.transport_channel.is_empty(), |row| {
+            row.child(div().min_w_0().truncate().child(format!(" ·  {}", item.transport_channel)))
+        })
         .child(
             div()
                 .flex_shrink_0()

@@ -9,6 +9,7 @@ use crate::{
         ChannelRpcClient, EncryptedChannelStream,
     },
     driver_api::{wifi_p2p::P2pAssociation, StopToken},
+    errors::{SdkError, SdkErrorCode},
     netbus::session_registry::PluginRouteGuard,
     transport::p2p::{P2pProtectionWatchdog, TransferRateCoordinator},
     util::clock::unix_ms,
@@ -77,7 +78,7 @@ impl P2pDataChannel {
         let deadline = Instant::now() + timeout;
         let negotiated = loop {
             check()?;
-            anyhow::ensure!(Instant::now() < deadline, "P2P 数据通道协商超时");
+            anyhow::ensure!(Instant::now() < deadline, SdkError::new(SdkErrorCode::Timeout, "P2P 数据通道协商超时"));
             match data.receive_message(Duration::from_millis(100)) {
                 Ok(reply) => break parse_negotiation_response_info(&reply, id)?,
                 Err(error) if is_kcp_timeout(&error) => continue,

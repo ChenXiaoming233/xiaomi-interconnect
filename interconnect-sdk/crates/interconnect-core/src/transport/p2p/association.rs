@@ -116,6 +116,9 @@ impl super::P2pPolicy {
 
         let mut protection = (action == P2pAction::JoinConcurrentGc)
             .then(|| self.begin_network_protection());
+        if let Some(guard) = &protection {
+            self.require_lan_baseline(guard)?;
+        }
         let platform_cfg = platform_join_config(cfg);
         let mut joined = match action {
             P2pAction::JoinConcurrentGc => {
@@ -191,6 +194,7 @@ impl super::P2pPolicy {
         anyhow::ensure!(allowed(), "Wi-Fi Direct 建组许可已撤销");
 
         let mut protection = self.begin_network_protection();
+        self.require_lan_baseline(&protection)?;
         let mut hosted = match self.driver().host_group(config, stop.clone()) {
             Ok(hosted) => hosted,
             Err(err) => {

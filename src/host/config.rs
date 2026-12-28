@@ -15,6 +15,14 @@ pub struct AppConfig {
     pub ttl_seconds: i64,
     #[serde(default = "default_notifications_enabled")]
     pub notifications_enabled: bool,
+    #[serde(default = "default_notifications_enabled")]
+    pub clipboard_notification_enabled: bool,
+    #[serde(default = "default_notifications_enabled")]
+    pub mishare_notification_enabled: bool,
+    #[serde(default = "default_notifications_enabled")]
+    pub phone_notification_enabled: bool,
+    #[serde(default = "default_notifications_enabled")]
+    pub ringfind_notification_enabled: bool,
     #[serde(default = "default_tray_flash_enabled")]
     pub tray_flash_enabled: bool,
     /// 跨设备流转总开关：控制本地设备发现、广播与全部互联服务（剪贴板/互传/通知/投屏/响铃等）的启停。
@@ -113,6 +121,19 @@ struct Migration {
 }
 
 impl AppConfig {
+    pub(crate) fn notification_category_enabled(
+        &self,
+        category: super::notify::NotificationCategory,
+    ) -> bool {
+        use super::notify::NotificationCategory as Category;
+        match category {
+            Category::Clipboard => self.clipboard_notification_enabled,
+            Category::MiShare => self.mishare_notification_enabled,
+            Category::PhoneNotification => self.phone_notification_enabled,
+            Category::RingFind => self.ringfind_notification_enabled,
+        }
+    }
+
     fn parse_readonly(data_dir: &std::path::Path) -> (Self, Migration) {
         let config_path = data_dir.join("config.json");
         if let Ok(data) = std::fs::read_to_string(&config_path) {
@@ -200,6 +221,10 @@ impl AppConfig {
             persist_clipboard_history: true,
             ttl_seconds: DEFAULT_TTL_SECONDS,
             notifications_enabled: true,
+            clipboard_notification_enabled: true,
+            mishare_notification_enabled: true,
+            phone_notification_enabled: true,
+            ringfind_notification_enabled: true,
             tray_flash_enabled: true,
             cross_device_flow_enabled: true,
             notification_relay_enabled: true,
@@ -340,6 +365,46 @@ mod tests {
         derive_legacy_preferences, migrate_legacy_preferences, NetworkAdvancedSettings,
         TransferPreferences, WifiDirectMode,
     };
+    use crate::host::notify::NotificationCategory;
+
+    #[test]
+    fn notification_categories_default_on_and_persist_independently() {
+        let data_dir = std::env::temp_dir().join(format!(
+            "xiaomi-interconnect-notification-categories-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let legacy = AppConfig::load_or_default(data_dir.clone());
+        let path = data_dir.join("config.json");
+        let mut raw = serde_json::to_value(&legacy).unwrap();
+        for key in [
+            "clipboard_notification_enabled",
+            "mishare_notification_enabled",
+            "phone_notification_enabled",
+            "ringfind_notification_enabled",
+        ] {
+            raw.as_object_mut().unwrap().remove(key);
+        }
+        std::fs::write(&path, raw.to_string()).unwrap();
+        let legacy = AppConfig::load_readonly(&data_dir);
+        for category in [
+            NotificationCategory::Clipboard,
+            NotificationCategory::MiShare,
+            NotificationCategory::PhoneNotification,
+            NotificationCategory::RingFind,
+        ] {
+            assert!(legacy.notification_category_enabled(category));
+        }
+
+        let mut config = legacy;
+        config.clipboard_notification_enabled = false;
+        config.save().unwrap();
+        let reloaded = AppConfig::load_readonly(&data_dir);
+        assert!(!reloaded.notification_category_enabled(NotificationCategory::Clipboard));
+        assert!(reloaded.notification_category_enabled(NotificationCategory::MiShare));
+        assert!(reloaded.notification_category_enabled(NotificationCategory::PhoneNotification));
+        assert!(reloaded.notification_category_enabled(NotificationCategory::RingFind));
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
 
     #[test]
     fn migration_preserves_unrelated_settings_and_legacy_files() {

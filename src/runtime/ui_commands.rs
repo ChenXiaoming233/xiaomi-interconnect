@@ -246,7 +246,49 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::notify::NotificationCategory;
     use crate::runtime::{AppConfig, Database};
+
+    #[test]
+    fn desktop_notification_categories_gate_independently_and_survive_reopen() {
+        let dir = std::env::temp_dir().join(format!("notification-gate-{}", uuid::Uuid::new_v4()));
+        let runtime = Runtime::open(&dir).unwrap();
+        assert!(runtime.notification_allowed(NotificationCategory::Clipboard));
+        runtime.set_clipboard_notification_enabled(false).unwrap();
+        runtime.set_mishare_notification_enabled(false).unwrap();
+        assert!(!runtime.notification_allowed(NotificationCategory::Clipboard));
+        assert!(!runtime.notification_allowed(NotificationCategory::MiShare));
+        assert!(runtime.notification_allowed(NotificationCategory::PhoneNotification));
+        assert!(runtime.notification_allowed(NotificationCategory::RingFind));
+
+        runtime.set_clipboard_notification_enabled(true).unwrap();
+        runtime.set_notifications_enabled(false).unwrap();
+        for category in [
+            NotificationCategory::Clipboard,
+            NotificationCategory::MiShare,
+            NotificationCategory::PhoneNotification,
+            NotificationCategory::RingFind,
+        ] {
+            assert!(!runtime.notification_allowed(category));
+            assert_eq!(
+                runtime.notification_category_enabled(category),
+                category != NotificationCategory::MiShare
+            );
+        }
+        runtime.shutdown_daemon_runtime();
+        drop(runtime);
+
+        let reopened = Runtime::open(&dir).unwrap();
+        assert!(!reopened.notification_allowed(NotificationCategory::Clipboard));
+        assert!(!reopened.notifications_enabled());
+        assert!(reopened.notification_category_enabled(NotificationCategory::Clipboard));
+        assert!(!reopened.notification_category_enabled(NotificationCategory::MiShare));
+        assert!(reopened.notification_category_enabled(NotificationCategory::PhoneNotification));
+        assert!(reopened.notification_category_enabled(NotificationCategory::RingFind));
+        reopened.shutdown_daemon_runtime();
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn desktop_and_readonly_v1_snapshot_observe_the_same_settings_and_history() {

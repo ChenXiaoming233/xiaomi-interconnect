@@ -173,6 +173,13 @@ async fn full_13_domains_roundtrip_over_real_local_ipc() {
     assert!(!settings.notifications_enabled);
     assert_eq!(settings.history_ttl_seconds, 86400);
     assert_eq!(harness.ipc.history_ttl_seconds(), 86400);
+    client.settings().set_clipboard_notification(false).await.unwrap();
+    client.settings().set_ringfind_notification(false).await.unwrap();
+    let settings = client.settings().snapshot();
+    assert!(!settings.clipboard_notification_enabled);
+    assert!(!settings.ringfind_notification_enabled);
+    assert!(settings.mishare_notification_enabled);
+    assert!(settings.phone_notification_enabled);
     assert_eq!(
         client.settings().set_device_name("   ".into()).await,
         Err(AppError::InvalidInput)

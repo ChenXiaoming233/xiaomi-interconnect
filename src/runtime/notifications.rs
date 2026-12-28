@@ -1,6 +1,7 @@
 //! 展示已经接收并写入历史的手机通知，遵循桌面通知开关并解析应用图标。
 
 use super::Runtime;
+use crate::host::notify::NotificationCategory;
 use crate::services::notify_trans::NotificationMessage;
 
 impl Runtime {
@@ -8,7 +9,7 @@ impl Runtime {
     pub(crate) fn present_phone_notification(&self, message: &NotificationMessage) {
         self.changes.notify(super::Domain::Notification);
         let icon = self.notification_icons.resolve(&message.package_name);
-        if !self.notifications_enabled() {
+        if !self.notification_allowed(NotificationCategory::PhoneNotification) {
             tracing::info!(
                 "Phone notification presentation skipped: desktop notifications are disabled"
             );

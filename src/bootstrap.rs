@@ -13,8 +13,10 @@ pub(crate) fn start_runtime(
     let runtime = Runtime::open(data_dir)?;
     let _ = runtime.load_credential();
     let owner = Arc::downgrade(&runtime);
-    crate::host::notify::install_notification_policy(Box::new(move || {
-        owner.upgrade().is_some_and(|rt| rt.notifications_enabled())
+    crate::host::notify::install_notification_policy(Box::new(move |category| {
+        owner
+            .upgrade()
+            .is_some_and(|rt| rt.notification_allowed(category))
     }));
     runtime.file_transfer.install_confirmation_handler(prompt);
 

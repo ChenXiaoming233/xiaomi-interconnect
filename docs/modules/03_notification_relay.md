@@ -228,6 +228,15 @@ com.xingin.xhs, com.eg.android.AlipayGphone, tv.danmaku.bili
 3. **跨网段兜底与去重**：当手机与电脑不在同一局域网或局域网 Topic 尚未建链时，通知经 MiPush 云端加密下发。两条通道解密后均进入 `NotifyTransService::publish_notification`，先过滤和去重，再写入一次历史，最后调用展示钩子；桌面展示不再次调用 `notify_trans.report`。
 4. **消息身份**：使用设备身份、应用、消息序号、通知 ID/Key、通知时间、类别、标题、正文和验证码判断重放，忽略设备名称、发送目标和点击路由参数的通道差异。最近 60 秒保留最多 128 条指纹；并发通道也只允许一条入库和展示。相同文字的新序号、新通知时间或更新正文继续接收，不能仅按标题和正文去重。
 5. **历史边界**：修复后的接收逻辑不修改已保存的历史。旧版本因服务入库后又经展示回调二次回报而产生的重复行仍保留；验证时检查新通知的新增条数。
+
+### 4.6 桌面通知业务级开关
+
+「设置 → 通用 → 桌面提醒」在「系统桌面通知」总开关下提供 4 个业务偏好开关：剪贴板、小米互传、通知流转、设备查找。四项默认开启，旧版 `config.json` 缺少对应字段时同样默认开启；关闭「系统桌面通知」时隐藏四个分项开关，重新开启后恢复显示并保留原偏好值。
+
+- **判定收口**：`AppConfig` 持久化四个 `*_notification_enabled` 字段，`Runtime::notification_allowed(NotificationCategory)` 同时要求总开关与对应业务开关开启；`bootstrap.rs` 将该闭包注入 `host::notify`，宿主模块不直接读取 Runtime。
+- **边界**：关闭「通知流转」桌面弹窗只跳过 `present_phone_notification` 中的系统通知展示，通知仍会解密、去重并写入通知流转历史；关闭剪贴板、小米互传或设备查找弹窗不影响剪贴板写入与历史、互传收发、设备响铃和托盘闪烁。
+- **接口**：`SettingsApi` 的 `set_clipboard_notification` / `set_mishare_notification` / `set_phone_notification` / `set_ringfind_notification` 经 `SettingsSetBool`（`BoolSettingKey::{ClipboardNotification, MishareNotification, PhoneNotification, RingfindNotification}`）支持 IPC 与进程内调用（JSON v1 仅保留只读诊断，不提供 `categories.get` / `.set` 写接口）。`ui.full_snapshot` 同步返回四个字段。
+
 ---
 
 ## 5. 调试排查与真机联调指引

@@ -1,7 +1,7 @@
 use super::{client::SettingsApi, AppResult, SettingsState};
 use super::{
-    AppError, DeviceJoinCode, DeviceMode, NetworkAdvancedSettings, TransferPreferences,
-    WifiDirectMode,
+    AppError, DeviceJoinCode, DeviceMode, NetworkAdvancedSettings, NotificationCategory,
+    NotificationPreferences, TransferPreferences, WifiDirectMode,
 };
 use crate::ipc::protocol::{settings_rpc, BoolSettingKey};
 use std::path::PathBuf;
@@ -45,7 +45,7 @@ impl SettingsApi<'_> {
                 .unwrap_or_else(|_| SettingsState {
                     device_profile: Default::default(),
                     device_name: crate::paths::platform_name().into(),
-                    notifications_enabled: true,
+                    notification_preferences: NotificationPreferences::DISABLED,
                     tray_flash_enabled: true,
                     cross_device_flow_enabled: true,
                     notification_relay_enabled: true,
@@ -71,7 +71,7 @@ impl SettingsApi<'_> {
             } else {
                 name
             },
-            notifications_enabled: rt.notifications_enabled(),
+            notification_preferences: rt.notification_preferences(),
             tray_flash_enabled: rt.tray_flash_enabled(),
             cross_device_flow_enabled: rt.cross_device_flow_enabled(),
             notification_relay_enabled: rt.notification_relay_enabled(),
@@ -101,6 +101,25 @@ impl SettingsApi<'_> {
         set_history_persistence => (HistoryPersistence, set_clipboard_history_persistence),
         set_autostart => (Autostart, set_autostart_enabled),
         set_clipboard_sync_enabled => (ClipboardSync, set_clipboard_sync_enabled),
+    }
+
+    /// 只提交用户点击的分类，总开关关闭期间也可独立保存偏好。
+    pub(crate) async fn set_notification_category(
+        &self,
+        category: NotificationCategory,
+        enabled: bool,
+    ) -> AppResult<()> {
+        if let Some(ipc) = self.0.ipc_client() {
+            return ipc
+                .call_async(settings_rpc::SetBool {
+                    key: BoolSettingKey::NotificationCategory(category),
+                    value: enabled,
+                })
+                .await;
+        }
+        self.0
+            .run(move |rt| Ok(rt.set_notification_category(category, enabled)?))
+            .await
     }
 
     /// 必须由用户单独确认。没有凭据时选中身份、保存偏好或展示二维码都不会调用此操作。

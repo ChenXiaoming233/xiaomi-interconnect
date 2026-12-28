@@ -246,18 +246,27 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::notification_preferences::NotificationCategory;
     use crate::runtime::{AppConfig, Database};
 
     #[test]
     fn desktop_and_readonly_v1_snapshot_observe_the_same_settings_and_history() {
         let dir = std::env::temp_dir().join(format!("app-contract-{}", uuid::Uuid::new_v4()));
-        let runtime = Runtime::open(&dir).unwrap();
+        let runtime = Runtime::open_for_test(&dir).unwrap();
+        runtime
+            .set_notification_category(NotificationCategory::MiShare, false)
+            .unwrap();
         runtime.set_notifications_enabled(false).unwrap();
         let snapshot = runtime
             .dispatch_daemon_value("ui.full_snapshot", serde_json::json!({}))
             .result
             .unwrap();
         assert_eq!(snapshot["notifications_enabled"], false);
+        assert_eq!(snapshot["clipboard_notification_enabled"], true);
+        assert_eq!(snapshot["mishare_notification_enabled"], false);
+        assert_eq!(snapshot["phone_notification_enabled"], true);
+        assert_eq!(snapshot["ringfind_notification_enabled"], true);
+        assert!(snapshot.get("notification_preferences").is_none());
         assert_eq!(snapshot["history"], serde_json::json!([]));
         assert_eq!(snapshot["transfers"], serde_json::json!([]));
         assert_eq!(snapshot["notifications"], serde_json::json!([]));
@@ -276,15 +285,16 @@ mod tests {
             assert!(!response.ok, "{method}");
             assert_eq!(response.error.unwrap().code, "unsupported_method", "{method}");
         }
-        assert!(!runtime.notifications_enabled());
+        assert!(!runtime.notification_preferences().enabled);
 
         runtime.set_notifications_enabled(true).unwrap();
-        assert!(runtime.notifications_enabled());
+        assert!(runtime.notification_preferences().enabled);
         let refreshed = runtime
             .dispatch_daemon_value("ui.full_snapshot", serde_json::json!({}))
             .result
             .unwrap();
         assert_eq!(refreshed["notifications_enabled"], true);
+        assert_eq!(refreshed["mishare_notification_enabled"], false);
         drop(runtime);
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -56,6 +56,9 @@ pub(super) async fn handle(client: AppClient, req: SettingsRpc) -> AppResult<Rpc
             let settings = client.settings();
             match key {
                 BoolSettingKey::Notifications => settings.set_notifications(value).await?,
+                BoolSettingKey::NotificationCategory(category) => {
+                    settings.set_notification_category(category, value).await?
+                }
                 BoolSettingKey::TrayFlash => settings.set_tray_flash(value).await?,
                 BoolSettingKey::CrossDeviceFlow => {
                     settings.set_cross_device_flow_enabled(value).await?

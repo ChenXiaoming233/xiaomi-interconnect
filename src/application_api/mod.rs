@@ -28,6 +28,9 @@ pub(crate) mod map_tiles;
 mod mirror;
 pub mod models;
 mod notification;
+pub(crate) use crate::host::notification_preferences::{
+    NotificationCategory, NotificationPreferences,
+};
 mod profile_cache;
 mod remote_file;
 mod ring;

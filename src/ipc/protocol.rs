@@ -15,10 +15,10 @@ use crate::application_api::{
     CloudContentScope, CloudFindDeviceView, CloudMediaView, CloudNoteView, CloudPeerOptions,
     CloudSnapshot, CloudTodoView, DeviceMode, DeviceState, FindCommand, HistoryRead, HotspotState,
     LoginAction, LoginOutcome, MiShareTransferView, MirrorNavigation, MirrorSnapshot,
-    NetworkAdvancedSettings, NotificationState, QrCodeChallenge, QrImageFormat, QrWaitOutcome,
-    RelayState, RemoteDeviceFileState, RemoteFileCategory, RemoteFileEntry, RingState, SessionId,
-    SettingsState, TransferPreferences, Update, UpdateChannel, UpdaterApplyOutcome, UpdaterState,
-    WifiDirectMode, WifiSelfTestReport,
+    NetworkAdvancedSettings, NotificationCategory, NotificationState, QrCodeChallenge,
+    QrImageFormat, QrWaitOutcome, RelayState, RemoteDeviceFileState, RemoteFileCategory,
+    RemoteFileEntry, RingState, SessionId, SettingsState, TransferPreferences, Update,
+    UpdateChannel, UpdaterApplyOutcome, UpdaterState, WifiDirectMode, WifiSelfTestReport,
 };
 use crate::application_events::commands::{CommandName, Operation};
 use crate::application_events::Domain;
@@ -103,6 +103,7 @@ pub(crate) enum ServerEvent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum BoolSettingKey {
     Notifications,
+    NotificationCategory(NotificationCategory),
     TrayFlash,
     CrossDeviceFlow,
     NotificationRelay,

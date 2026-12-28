@@ -20,6 +20,7 @@ pub(crate) mod device_descriptor;
 pub mod file_manager;
 pub(crate) mod finder_send;
 pub(crate) mod memory;
+pub(crate) mod notification_preferences;
 pub mod notify;
 pub mod ring_audio;
 pub(crate) mod slow_io;

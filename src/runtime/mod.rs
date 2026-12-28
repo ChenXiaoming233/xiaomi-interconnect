@@ -590,15 +590,6 @@ impl Runtime {
         Ok(())
     }
 
-    pub(crate) fn notifications_enabled(&self) -> bool {
-        self.settings.read().is_ok_and(|config| config.notifications_enabled)
-    }
-
-    pub(crate) fn set_notifications_enabled(&self, enabled: bool) -> anyhow::Result<()> {
-        self.update_config(|config| config.notifications_enabled = enabled)?;
-        Ok(())
-    }
-
     pub(crate) fn tray_flash_enabled(&self) -> bool {
         self.settings.read().is_ok_and(|config| config.tray_flash_enabled)
     }

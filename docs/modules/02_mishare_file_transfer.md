@@ -378,8 +378,7 @@ sequenceDiagram
   `total_chunks`/`received_chunks`/`is_complete`/`phase`/`transport_channel`）。同一个任务 ID 贯穿 WLAN、Express 或 BLE 介质选择，`phase` 区分连接、等待许可、传输、等待完成确认、完成、失败、取消和结果未知。出站完成必须基于对端明确的流级接收确认（`Packet::FromFile state=3` / `STREAM_RCV_END(status=0)`）并在发送且刷出 `FileSendComplete` 后收到匹配的 `FileSendCompleteResponse`（10 秒超时），或明确观测到对端主动关闭连接/路由（`CloseReason::PeerClosed` 或底层传输 EOF/Reset）；通道仍打开但超时未回、或本地取消/运行时停止/账号切换/路由撤销均不得宣布成功，进入 `AwaitingConfirmation` → `OutcomeUnknown` 或失败态。
 - 手机明确拒绝接收时，任务保持 `phase=failed` 并携带 `rejected=true`。旧记录缺少该字段时按普通失败处理。桌面通过 [Application API](12_application_api.md) 订阅任务变更，按任务 ID 合并进度，拒收对应 `AppError::TransferRejected`。
 - **介质回退白名单**：WLAN 建连阶段仅 `NotFound`、`NotSupported`、`ServiceUnavailable`、`Timeout`、`Transport` 允许尝试备用介质。认证失败、取消、非法参数/状态、代次断开、背压、内部错误和未来未识别分类均终止本任务；缺少认证对端或结构化失败原因也不能回退。等待期限到达时必须成功撤销未就绪任务，若终态并发到达则读取真实失败。Express 仅明确的 TCP 建连不可用错误允许回退，协议握手、文件 IO、权限及已进入业务阶段的失败均不允许。
-- 桌面通知只覆盖**开始**（`mishare_sending`）与**结束**（`mishare_sent`）两个时刻；没有逐百分比、
-  逐速率的通知推送。
+- 发送侧桌面通知只覆盖**开始**（`mishare_sending`）与**结束**（`mishare_sent`）两个时刻，另有接收侧 `mishare_receiving` / `mishare_received`；没有逐百分比、逐速率的通知推送。这些弹窗统一受「系统桌面通知」与「小米互传」分项开关控制，关闭后不影响文件传输与界面任务进度。
 - 取消进行中/等待中的传输：行内 ✕ 调 `mishare.cancel_transfer`，id 写进本
   `FileTransferEngine` 的**实例级**取消集合（`request_cancel`），记录保留为已取消终态。
   直连、已注册 Stream 及 Express 数据线程共享所属实例的取消状态，在分块/读取边界

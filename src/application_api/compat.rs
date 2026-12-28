@@ -261,7 +261,7 @@ mod tests {
         let settings = backend.client.subscribe(Domain::Settings);
         let history = backend.client.subscribe(Domain::Clipboard);
         let runtime = backend.client.test_runtime();
-        let initial_notifications = backend.client.settings().snapshot().notifications_enabled;
+        let initial_notifications = backend.client.settings().snapshot().notification_preferences;
 
         let send_json = |payload: &'static [u8]| {
             let owner = Arc::downgrade(runtime);
@@ -292,7 +292,7 @@ mod tests {
             );
         }
         assert_eq!(
-            backend.client.settings().snapshot().notifications_enabled,
+            backend.client.settings().snapshot().notification_preferences,
             initial_notifications
         );
         assert!(!settings.pending());

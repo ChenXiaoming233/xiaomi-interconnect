@@ -192,9 +192,7 @@ impl Runtime {
         if self.tray_flash_enabled() {
             self.trigger_tray_flash();
         }
-        if self.notifications_enabled() {
-            crate::host::notify::media_receiving("图片", &file_name, Some(&source_device_name));
-        }
+        crate::host::notify::media_receiving("图片", &file_name, Some(&source_device_name));
     }
 
     pub(super) fn handle_xiaomi_clipboard_text_event(
@@ -250,9 +248,7 @@ impl Runtime {
             if self.tray_flash_enabled() {
                 self.trigger_tray_flash();
             }
-            if self.notifications_enabled() {
-                crate::host::notify::text_received(&text, Some(&source_device_name));
-            }
+            crate::host::notify::text_received(&text, Some(&source_device_name));
         }
     }
 
@@ -386,16 +382,14 @@ impl Runtime {
             if self.tray_flash_enabled() {
                 self.trigger_tray_flash();
             }
-            if self.notifications_enabled() {
-                let media_kind = if is_image {
-                    "图片"
-                } else if is_video {
-                    "视频"
-                } else {
-                    "文件"
-                };
-                crate::host::notify::media_received(media_kind, &file_name, Some(&source_device_name));
-            }
+            let media_kind = if is_image {
+                "图片"
+            } else if is_video {
+                "视频"
+            } else {
+                "文件"
+            };
+            crate::host::notify::media_received(media_kind, &file_name, Some(&source_device_name));
         }
     }
 

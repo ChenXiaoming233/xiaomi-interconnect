@@ -25,6 +25,25 @@ fn click(id: &'static str, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+// GPUI 能返回滚动区外的布局坐标。先让历史设置进入可点击区域，避免禁用态测试因点击落空而通过。
+fn scroll_to_clipboard_history(cx: &mut VisualTestContext) {
+    let panel = cx.debug_bounds("settings-panel").unwrap();
+    let header = cx.debug_bounds("settings-title").unwrap();
+    cx.simulate_event(ScrollEvent {
+        position: panel.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    for id in ["ctrl-persist-switch", "settings-retention"] {
+        let bounds = cx.debug_bounds(id).unwrap();
+        assert!(
+            bounds.top() >= header.bottom() && bounds.bottom() <= panel.bottom(),
+            "{id} 未进入设置页可见区域：{bounds:?}"
+        );
+    }
+}
+
 #[gpui::test]
 fn device_mode_selector_centers_on_title_and_status(cx: &mut TestAppContext) {
     use crate::application_api::{DeviceMode, MacBookCredentials};
@@ -233,6 +252,14 @@ fn settings_keep_actions_visible_and_clear_confirmation_when_switching(cx: &mut 
                 header.left()
             );
             assert_eq!(cx.debug_bounds("settings-close"), Some(close));
+            if tab == ControlTab::General {
+                let theme = cx.debug_bounds("settings-theme").unwrap();
+                let startup = cx.debug_bounds("ctrl-autostart-switch").unwrap();
+                assert_eq!(header.left(), startup.left());
+                assert_eq!(theme.right(), startup.right());
+                assert!(theme.top() >= header.bottom() && theme.bottom() < startup.top());
+                scroll_to_clipboard_history(cx);
+            }
             let bounds = cx.debug_bounds(action).unwrap();
             assert!(
                 bounds.top() >= header.bottom() && bounds.bottom() < panel.bottom(),
@@ -267,13 +294,6 @@ fn settings_keep_actions_visible_and_clear_confirmation_when_switching(cx: &mut 
                 );
             } else {
                 assert!(bounds.left() >= header.left(), "{tab:?}");
-            }
-            if tab == ControlTab::General {
-                let theme = cx.debug_bounds("settings-theme").unwrap();
-                let startup = cx.debug_bounds("ctrl-autostart-switch").unwrap();
-                assert_eq!(header.left(), startup.left());
-                assert_eq!(theme.right(), startup.right());
-                assert!(theme.top() >= header.bottom() && theme.bottom() < startup.top());
             }
         }
     }
@@ -414,11 +434,71 @@ fn disabled_preferences_ignore_clicks_and_keep_their_values(cx: &mut TestAppCont
     cx.simulate_resize(crate::gpui_app::workspace_window_sizes(true).1);
     cx.run_until_parked();
     click("ctrl-nav-general", cx);
+    scroll_to_clipboard_history(cx);
     click("settings-retention", cx);
     assert!(!view.read_with(cx, |view, _| view.has_open_popover()));
     click("ctrl-nav-interconnect", cx);
     click("ctrl-clipboard-sync-switch", cx);
     assert!(view.read_with(cx, |view, cx| view.snapshot(cx).clipboard_sync_enabled));
+}
+
+#[gpui::test]
+async fn notification_categories_follow_master_switch_and_keep_preferences(
+    cx: &mut TestAppContext,
+) {
+    use crate::application_api::{NotificationCategory::*, NotificationPreferences};
+
+    let switches = [
+        ("ctrl-clipboard-notification-switch", Clipboard),
+        ("ctrl-mishare-notification-switch", MiShare),
+        ("ctrl-phone-notification-switch", PhoneNotification),
+        ("ctrl-ringfind-notification-switch", RingFind),
+    ];
+    // 设置命令使用共享阻塞池，允许停放并等待写入完成后再校验界面与后端。
+    cx.background_executor.allow_parking();
+    let backend = TestBackend::new();
+    let (view, cx) = cx.add_window_view(|_, cx| settings(backend.client.clone(), cx));
+    cx.simulate_resize(crate::gpui_app::workspace_window_sizes(true).1);
+    cx.run_until_parked();
+    click("ctrl-nav-general", cx);
+
+    let mut expected = NotificationPreferences::default();
+    for (selector, category) in switches {
+        click(selector, cx);
+        expected.set(category, false);
+        cx.condition(&view, |view, _| {
+            !view.setting_in_progress && view.pending_settings.is_empty()
+        })
+        .await;
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |view, cx| view.snapshot(cx).notification_preferences),
+            expected,
+            "{selector}"
+        );
+        assert_eq!(backend.client.settings().snapshot().notification_preferences, expected);
+    }
+
+    // 连续点击不同开关，验证串行写入和总开关隐藏期间的混合偏好。
+    click("ctrl-clipboard-notification-switch", cx);
+    expected.set(Clipboard, true);
+    for enabled in [false, true] {
+        click("ctrl-notify-switch", cx);
+        expected.enabled = enabled;
+        cx.condition(&view, |view, _| {
+            !view.setting_in_progress && view.pending_settings.is_empty()
+        })
+        .await;
+        cx.run_until_parked();
+        for (selector, _) in switches {
+            assert_eq!(cx.debug_bounds(selector).is_some(), enabled, "{selector}");
+        }
+        assert_eq!(
+            view.read_with(cx, |view, cx| view.snapshot(cx).notification_preferences),
+            expected
+        );
+        assert_eq!(backend.client.settings().snapshot().notification_preferences, expected);
+    }
 }
 
 #[gpui::test]
@@ -428,6 +508,7 @@ fn retention_menu_opens_above_its_button_and_blocks_navigation(cx: &mut TestAppC
     cx.simulate_resize(crate::gpui_app::workspace_window_sizes(true).1);
     cx.run_until_parked();
     click("ctrl-nav-general", cx);
+    scroll_to_clipboard_history(cx);
     click("settings-retention", cx);
     let trigger = cx.debug_bounds("settings-retention").unwrap();
     let menu = cx.debug_bounds("settings-retention-menu").unwrap();
@@ -970,6 +1051,7 @@ async fn disable_clipboard_history_requires_switch_click_and_confirmation(
     cx.run_until_parked();
 
     click("ctrl-nav-general", cx);
+    scroll_to_clipboard_history(cx);
     let row = cx.debug_bounds("ctrl-persist-row").unwrap();
     let track = cx.debug_bounds("ctrl-persist-switch").unwrap();
     // 仅右侧开关滑轨可点击，左侧标题与风险副标题区域不响应点击。
@@ -1128,6 +1210,7 @@ fn control_center_focus_trap_keeps_tab_inside_modal_and_confirm_submodal(
 
     // 打开高危确认子弹窗后，Tab / Shift+Tab 仅在「取消」与「关闭并删除」间循环，不逃逸到设置底层。
     click("ctrl-nav-general", cx);
+    scroll_to_clipboard_history(cx);
     click("ctrl-persist-switch", cx);
     assert!(cx.debug_bounds("ctrl-disable-history-dialog").is_some());
     cx.update(|window, app| {

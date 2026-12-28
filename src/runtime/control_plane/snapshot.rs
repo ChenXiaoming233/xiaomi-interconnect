@@ -1,5 +1,6 @@
 //! JSON v1 只读诊断快照（`service.snapshot` 与 `ui.full_snapshot`）组装。
 
+use crate::host::notification_preferences::NotificationPreferences;
 use crate::host::storage::ClipboardRecord;
 use crate::runtime::clipboard_source::history_with_device_names;
 use crate::runtime::radio_diagnostics::{
@@ -59,7 +60,8 @@ pub(crate) struct UiFullSnapshot {
     pub history_ttl_seconds: i64,
     pub spoof_as_pad: bool,
     pub device_profile: crate::host::device_profile::DeviceProfileState,
-    pub notifications_enabled: bool,
+    #[serde(flatten)]
+    pub notification_preferences: NotificationPreferences,
     pub tray_flash_enabled: bool,
     pub clipboard_sync_enabled: bool,
     pub mishare_save_dir: String,
@@ -129,7 +131,7 @@ impl Runtime {
             history_ttl_seconds: i64::from(self.get_history_ttl_seconds()),
             spoof_as_pad: self.spoof_as_pad(),
             device_profile: self.device_profile_state(),
-            notifications_enabled: self.notifications_enabled(),
+            notification_preferences: self.notification_preferences(),
             tray_flash_enabled: self.tray_flash_enabled(),
             clipboard_sync_enabled: self.clipboard_sync_enabled(),
             mishare_save_dir: self.mishare_save_dir().unwrap_or_else(|| {

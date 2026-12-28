@@ -82,13 +82,35 @@ fn embed_windows_resources() {
     });
 }
 
+fn git_output(args: &[&str]) -> Option<String> {
+    let output = Command::new("git").args(args).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let value = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+    Some(value).filter(|s| !s.is_empty())
+}
+
+// worktree 的 HEAD 与分支引用可能分属不同目录，缺失的监听路径会触发重复构建。
+fn watch_git_path(name: &str) {
+    if let Some(path) = git_output(&["rev-parse", "--git-path", name]) {
+        if Path::new(&path).is_file() {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    }
+}
+
 fn main() {
     embed_windows_resources();
     log_catalog::generate();
 
     println!("cargo:rerun-if-env-changed=INTERCONNECT_BUILD_ID");
     println!("cargo:rerun-if-env-changed=CLIPBOARD_SYNC_BUILD_ID");
-    println!("cargo:rerun-if-changed=.git/HEAD");
+    watch_git_path("HEAD");
+    if let Some(reference) = git_output(&["symbolic-ref", "-q", "HEAD"]) {
+        watch_git_path(&reference);
+        watch_git_path("packed-refs");
+    }
     // 新增或移除资源时也要触发 rust-embed 重新生成文件列表。
     println!("cargo:rerun-if-changed=assets/images");
 
@@ -100,15 +122,7 @@ fn main() {
                 .ok()
                 .filter(|value| !value.is_empty() && value.len() <= 128)
         });
-    let revision = Command::new("git")
-        .args(["rev-parse", "--short=12", "HEAD"])
-        .current_dir(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default())
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
+    let revision = git_output(&["rev-parse", "--short=12", "HEAD"])
         .unwrap_or_else(|| "source".to_owned());
     let build_id = configured.unwrap_or_else(|| {
         format!(

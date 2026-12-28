@@ -6,3 +6,10 @@ target-dir = "target"
 # 为 Windows 目标（尤其是 Linux/macOS 上的 cargo-xwin --release 交叉编译）提供
 # gpui_renderer_d3d11 预编译着色器目录，避免非 Windows 宿主机缺少 fxc.exe 构建失败。
 GPUI_SHADERS_DIR = { value = "assets/windows/gpui_d3d11_shaders", relative = true }
+
+# 日常开发与测试默认不生成调试符号以降低编译和链接开销；断点调试可用 CARGO_PROFILE_DEV_DEBUG=2 临时覆盖。
+[profile.dev]
+debug = 0
+
+[profile.test]
+debug = 0

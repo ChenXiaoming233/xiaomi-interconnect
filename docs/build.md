@@ -33,6 +33,8 @@ rustup default stable
 
 以下命令均在仓库根目录执行。
 
+`.cargo/config.toml` 默认将 `profile.dev` 与 `profile.test` 的 `debug` 设为 `0`（不生成调试符号，降低编译与链接开销）。需要断点或完整符号调试时，可临时设置环境变量 `CARGO_PROFILE_DEV_DEBUG=2` 后执行 `cargo build` / `cargo run`。
+
 | 命令 | 描述 |
 | :--- | :--- |
 | `cargo build --release` | 编译桌面主程序 `xiaomi_interconnect`，包含守护进程、托盘、主界面、确认窗和投屏窗的启动入口 |

@@ -591,6 +591,7 @@ impl Runtime {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn notification_category_enabled(
         &self,
         category: crate::host::notify::NotificationCategory,
@@ -600,24 +601,47 @@ impl Runtime {
             .is_ok_and(|config| config.notification_category_enabled(category))
     }
 
-    pub(crate) fn set_clipboard_notification_enabled(&self, enabled: bool) -> anyhow::Result<()> {
-        self.update_config(|config| config.clipboard_notification_enabled = enabled)?;
+    /// 一次读取返回（剪贴板、小米互传、通知流转、设备查找）四个分项偏好，避免快照拼装多次抢锁。
+    pub(crate) fn notification_categories_enabled(&self) -> (bool, bool, bool, bool) {
+        self.settings
+            .read()
+            .map(|config| {
+                (
+                    config.clipboard_notification_enabled,
+                    config.mishare_notification_enabled,
+                    config.phone_notification_enabled,
+                    config.ringfind_notification_enabled,
+                )
+            })
+            .unwrap_or((true, true, true, true))
+    }
+
+    /// 通知分项开关只影响本机弹窗策略，不涉及宿主身份或跨设备服务启停，仅落盘并发布设置变更。
+    fn update_notification_preference(
+        &self,
+        update: impl FnOnce(&mut AppConfig),
+    ) -> anyhow::Result<()> {
+        self.settings.update(update, |_| {
+            self.changes.notify(Domain::Settings);
+            Ok(())
+        })?;
         Ok(())
+    }
+
+    pub(crate) fn set_clipboard_notification_enabled(&self, enabled: bool) -> anyhow::Result<()> {
+        self.update_notification_preference(|config| config.clipboard_notification_enabled = enabled)
     }
 
     pub(crate) fn set_mishare_notification_enabled(&self, enabled: bool) -> anyhow::Result<()> {
-        self.update_config(|config| config.mishare_notification_enabled = enabled)?;
-        Ok(())
+        self.update_notification_preference(|config| config.mishare_notification_enabled = enabled)
     }
 
     pub(crate) fn set_phone_notification_enabled(&self, enabled: bool) -> anyhow::Result<()> {
-        self.update_config(|config| config.phone_notification_enabled = enabled)?;
-        Ok(())
+        self.update_notification_preference(|config| config.phone_notification_enabled = enabled)
     }
 
     pub(crate) fn set_ringfind_notification_enabled(&self, enabled: bool) -> anyhow::Result<()> {
-        self.update_config(|config| config.ringfind_notification_enabled = enabled)?;
-        Ok(())
+        self.update_notification_preference(|config| config.ringfind_notification_enabled = enabled)
     }
 
     pub(crate) fn tray_flash_enabled(&self) -> bool {

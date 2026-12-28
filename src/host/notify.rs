@@ -84,6 +84,31 @@ pub(crate) enum NotificationCategory {
 static NOTIFICATION_POLICY: std::sync::OnceLock<
     Box<dyn Fn(NotificationCategory) -> bool + Send + Sync>,
 > = std::sync::OnceLock::new();
+
+#[cfg(test)]
+thread_local! {
+    static TEST_NOTIFICATION_POLICY: std::cell::RefCell<
+        Option<Box<dyn Fn(NotificationCategory) -> bool>>,
+    > = const { std::cell::RefCell::new(None) };
+    static TEST_NOTIFICATION_DELIVERIES: std::cell::RefCell<
+        Option<Vec<(NotificationCategory, String)>>,
+    > = const { std::cell::RefCell::new(None) };
+}
+
+/// 测试捕获开启时记录投递并返回 true，避免单测弹出真实系统通知或启动动作等待线程。
+#[cfg(test)]
+fn capture_test_delivery(category: NotificationCategory, summary: &str) -> bool {
+    TEST_NOTIFICATION_DELIVERIES.with(|deliveries| {
+        let mut deliveries = deliveries.borrow_mut();
+        if let Some(deliveries) = deliveries.as_mut() {
+            deliveries.push((category, summary.to_owned()));
+            true
+        } else {
+            false
+        }
+    })
+}
+
 static ACTIVATE_UI_HANDLER: std::sync::OnceLock<std::sync::Arc<dyn Fn() + Send + Sync>> =
     std::sync::OnceLock::new();
 
@@ -205,6 +230,12 @@ pub(super) fn trigger_activate_ui() -> bool {
 
 /// 所有桌面通知共用宿主注入的开关策略。
 pub(crate) fn desktop_notifications_allowed(category: NotificationCategory) -> bool {
+    #[cfg(test)]
+    if let Some(allowed) =
+        TEST_NOTIFICATION_POLICY.with(|policy| policy.borrow().as_ref().map(|policy| policy(category)))
+    {
+        return allowed;
+    }
     NOTIFICATION_POLICY.get().is_none_or(|policy| policy(category))
 }
 
@@ -301,6 +332,10 @@ fn notify_mishare_send_popup(
     if !session_has_desktop() || !desktop_notifications_allowed(category) {
         return;
     }
+    #[cfg(test)]
+    if capture_test_delivery(category, summary) {
+        return;
+    }
     let body = match target_device {
         Some(device) if !device.is_empty() => format!("{device} · {content}"),
         _ => content.to_string(),
@@ -362,6 +397,10 @@ fn notify_mishare_desktop_with_open(
     open_path: Option<std::path::PathBuf>,
 ) {
     if !session_has_desktop() || !desktop_notifications_allowed(category) {
+        return;
+    }
+    #[cfg(test)]
+    if capture_test_delivery(category, summary) {
         return;
     }
     let body = match source_device {
@@ -426,6 +465,10 @@ fn notify_desktop(
         tracing::info!(?category, "Desktop notification skipped by category policy");
         return;
     }
+    #[cfg(test)]
+    if capture_test_delivery(category, summary) {
+        return;
+    }
     show_desktop_notification(&desktop_notification(summary, content, source_device));
 }
 
@@ -470,6 +513,10 @@ fn show_desktop_notification(notification: &notify_rust::Notification) {
 }
 
 fn show_phone_desktop_notification(notification: &notify_rust::Notification) {
+    #[cfg(test)]
+    if capture_test_delivery(NotificationCategory::PhoneNotification, &notification.summary) {
+        return;
+    }
     #[cfg(target_os = "windows")]
     {
         match win_toast::show_phone_notification(notification) {
@@ -502,6 +549,93 @@ use crate::host::desktop_session::has_desktop as session_has_desktop;
 #[cfg(test)]
 mod tests {
     use super::NotificationCategory;
+
+    struct CaptureGuard;
+
+    impl Drop for CaptureGuard {
+        fn drop(&mut self) {
+            super::TEST_NOTIFICATION_POLICY.with(|policy| *policy.borrow_mut() = None);
+            super::TEST_NOTIFICATION_DELIVERIES.with(|deliveries| *deliveries.borrow_mut() = None);
+        }
+    }
+
+    fn start_capture(allowed: [bool; 4]) -> CaptureGuard {
+        super::TEST_NOTIFICATION_POLICY.with(|policy| {
+            *policy.borrow_mut() = Some(Box::new(move |category| match category {
+                NotificationCategory::Clipboard => allowed[0],
+                NotificationCategory::MiShare => allowed[1],
+                NotificationCategory::PhoneNotification => allowed[2],
+                NotificationCategory::RingFind => allowed[3],
+            }));
+        });
+        super::TEST_NOTIFICATION_DELIVERIES.with(|deliveries| {
+            *deliveries.borrow_mut() = Some(Vec::new());
+        });
+        CaptureGuard
+    }
+
+    fn drain_deliveries() -> Vec<NotificationCategory> {
+        super::TEST_NOTIFICATION_DELIVERIES.with(|deliveries| {
+            deliveries
+                .borrow_mut()
+                .as_mut()
+                .map(|items| std::mem::take(items).into_iter().map(|(category, _)| category).collect())
+                .unwrap_or_default()
+        })
+    }
+
+    fn emit_all_categories() {
+        super::text_received("hello", None);
+        super::media_received("image", "a.png", None);
+        super::media_receiving("image", "a.png", None);
+        super::mishare_receiving("a.bin", "1 KB", None);
+        super::mishare_received("a.bin", None, std::path::PathBuf::from("a.bin"));
+        super::mishare_sending("a.bin", "1 KB", None, Some(std::path::Path::new("a.bin")));
+        super::mishare_sent("a.bin", None, None);
+        super::phone_notification_received("org.example.chat", "Title", "Body", "", None);
+        super::ringfind_alert("Example");
+    }
+
+    #[test]
+    fn notification_entry_points_route_to_expected_categories_and_policy() {
+        use NotificationCategory::{Clipboard, MiShare, PhoneNotification, RingFind};
+
+        let _guard = start_capture([true, true, true, true]);
+        emit_all_categories();
+        assert_eq!(
+            drain_deliveries(),
+            vec![
+                Clipboard,
+                Clipboard,
+                Clipboard,
+                MiShare,
+                MiShare,
+                MiShare,
+                MiShare,
+                PhoneNotification,
+                RingFind,
+            ]
+        );
+
+        for (blocked, expected) in [
+            ([false, true, true, true], vec![MiShare, MiShare, MiShare, MiShare, PhoneNotification, RingFind]),
+            ([true, false, true, true], vec![Clipboard, Clipboard, Clipboard, PhoneNotification, RingFind]),
+            ([true, true, false, true], vec![Clipboard, Clipboard, Clipboard, MiShare, MiShare, MiShare, MiShare, RingFind]),
+            ([true, true, true, false], vec![Clipboard, Clipboard, Clipboard, MiShare, MiShare, MiShare, MiShare, PhoneNotification]),
+        ] {
+            super::TEST_NOTIFICATION_POLICY.with(|policy| {
+                let allowed = blocked;
+                *policy.borrow_mut() = Some(Box::new(move |category| match category {
+                    NotificationCategory::Clipboard => allowed[0],
+                    NotificationCategory::MiShare => allowed[1],
+                    NotificationCategory::PhoneNotification => allowed[2],
+                    NotificationCategory::RingFind => allowed[3],
+                }));
+            });
+            emit_all_categories();
+            assert_eq!(drain_deliveries(), expected);
+        }
+    }
 
     #[test]
     fn notification_categories_are_distinct_business_buckets() {

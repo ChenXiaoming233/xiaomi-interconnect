@@ -101,7 +101,7 @@ mod tests {
     }
 }
 
-type SettingWrite = std::pin::Pin<Box<dyn std::future::Future<Output = AppResult<()>>>>;
+pub(super) type SettingWrite = std::pin::Pin<Box<dyn std::future::Future<Output = AppResult<()>>>>;
 
 struct SettingCommand {
     revision: SnapshotCommand,

@@ -254,14 +254,32 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("notification-gate-{}", uuid::Uuid::new_v4()));
         let runtime = Runtime::open(&dir).unwrap();
         assert!(runtime.notification_allowed(NotificationCategory::Clipboard));
-        runtime.set_clipboard_notification_enabled(false).unwrap();
-        runtime.set_mishare_notification_enabled(false).unwrap();
-        assert!(!runtime.notification_allowed(NotificationCategory::Clipboard));
-        assert!(!runtime.notification_allowed(NotificationCategory::MiShare));
-        assert!(runtime.notification_allowed(NotificationCategory::PhoneNotification));
-        assert!(runtime.notification_allowed(NotificationCategory::RingFind));
+        let set_category = |category, enabled| match category {
+            NotificationCategory::Clipboard => runtime.set_clipboard_notification_enabled(enabled),
+            NotificationCategory::MiShare => runtime.set_mishare_notification_enabled(enabled),
+            NotificationCategory::PhoneNotification => runtime.set_phone_notification_enabled(enabled),
+            NotificationCategory::RingFind => runtime.set_ringfind_notification_enabled(enabled),
+        };
+        let categories = [
+            NotificationCategory::Clipboard,
+            NotificationCategory::MiShare,
+            NotificationCategory::PhoneNotification,
+            NotificationCategory::RingFind,
+        ];
+        for (index, &category) in categories.iter().enumerate() {
+            set_category(category, false).unwrap();
+            for (other_index, &other) in categories.iter().enumerate() {
+                assert_eq!(
+                    runtime.notification_allowed(other),
+                    other_index != index,
+                    "{category:?} 关闭时不应影响 {other:?}"
+                );
+            }
+            set_category(category, true).unwrap();
+        }
 
         runtime.set_clipboard_notification_enabled(true).unwrap();
+        runtime.set_mishare_notification_enabled(false).unwrap();
         runtime.set_notifications_enabled(false).unwrap();
         for category in [
             NotificationCategory::Clipboard,

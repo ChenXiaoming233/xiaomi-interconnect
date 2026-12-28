@@ -106,6 +106,12 @@ impl Runtime {
         let ringfind_status_message = status_event.map(|(_, message)| message);
         let (active_mirror_devices, mirror_stats, mirror_device_stats, recent_apps) =
             self.mirror_details();
+        let (
+            clipboard_notification_enabled,
+            mishare_notification_enabled,
+            phone_notification_enabled,
+            ringfind_notification_enabled,
+        ) = self.notification_categories_enabled();
         UiFullSnapshot {
             service,
             clipboard_apply_outcomes: self.clipboard_apply_outcomes(),
@@ -134,18 +140,10 @@ impl Runtime {
             spoof_as_pad: self.spoof_as_pad(),
             device_profile: self.device_profile_state(),
             notifications_enabled: self.notifications_enabled(),
-            clipboard_notification_enabled: self.notification_category_enabled(
-                crate::host::notify::NotificationCategory::Clipboard,
-            ),
-            mishare_notification_enabled: self.notification_category_enabled(
-                crate::host::notify::NotificationCategory::MiShare,
-            ),
-            phone_notification_enabled: self.notification_category_enabled(
-                crate::host::notify::NotificationCategory::PhoneNotification,
-            ),
-            ringfind_notification_enabled: self.notification_category_enabled(
-                crate::host::notify::NotificationCategory::RingFind,
-            ),
+            clipboard_notification_enabled,
+            mishare_notification_enabled,
+            phone_notification_enabled,
+            ringfind_notification_enabled,
             tray_flash_enabled: self.tray_flash_enabled(),
             clipboard_sync_enabled: self.clipboard_sync_enabled(),
             mishare_save_dir: self.mishare_save_dir().unwrap_or_else(|| {

@@ -457,20 +457,54 @@ async fn notification_categories_follow_master_switch_and_keep_preferences(
     assert!(
         view.read_with(cx, |view, cx| !view.snapshot(cx).clipboard_notification_enabled)
     );
-    click("ctrl-clipboard-notification-switch", cx);
-    cx.condition(&view, |view, _| {
-        !view.setting_in_progress && view.pending_settings.is_empty()
-    })
-    .await;
-    cx.run_until_parked();
-    assert!(
-        view.read_with(cx, |view, cx| view.snapshot(cx).clipboard_notification_enabled)
-    );
+    for (selector, is_enabled) in [
+        (
+            "ctrl-clipboard-notification-switch",
+            (|s: &crate::application_api::AppSnapshot| s.clipboard_notification_enabled)
+                as fn(&crate::application_api::AppSnapshot) -> bool,
+        ),
+        (
+            "ctrl-mishare-notification-switch",
+            |s| s.mishare_notification_enabled,
+        ),
+        (
+            "ctrl-phone-notification-switch",
+            |s| s.phone_notification_enabled,
+        ),
+        (
+            "ctrl-ringfind-notification-switch",
+            |s| s.ringfind_notification_enabled,
+        ),
+    ] {
+        let next = !view.read_with(cx, |view, cx| is_enabled(&view.snapshot(cx)));
+        click(selector, cx);
+        cx.condition(&view, |view, _| {
+            !view.setting_in_progress && view.pending_settings.is_empty()
+        })
+        .await;
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |view, cx| is_enabled(&view.snapshot(cx))),
+            next,
+            "{selector} 未更新界面状态"
+        );
+        let backend = backend.client.settings().snapshot();
+        let backend_value = match selector {
+            "ctrl-clipboard-notification-switch" => backend.clipboard_notification_enabled,
+            "ctrl-mishare-notification-switch" => backend.mishare_notification_enabled,
+            "ctrl-phone-notification-switch" => backend.phone_notification_enabled,
+            "ctrl-ringfind-notification-switch" => backend.ringfind_notification_enabled,
+            _ => unreachable!(),
+        };
+        assert_eq!(backend_value, next, "{selector} 未写入对应后端开关");
+    }
 
     let persisted = backend.client.settings().snapshot();
     assert!(persisted.notifications_enabled);
     assert!(persisted.clipboard_notification_enabled);
-    assert!(persisted.mishare_notification_enabled);
+    assert!(!persisted.mishare_notification_enabled);
+    assert!(!persisted.phone_notification_enabled);
+    assert!(!persisted.ringfind_notification_enabled);
 }
 
 #[gpui::test]

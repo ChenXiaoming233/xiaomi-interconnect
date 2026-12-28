@@ -61,6 +61,12 @@ impl SettingsApi<'_> {
             .runtime()
             .expect("SettingsApi::snapshot 进程内路径缺少 Runtime");
         let name = rt.device_name();
+        let (
+            clipboard_notification_enabled,
+            mishare_notification_enabled,
+            phone_notification_enabled,
+            ringfind_notification_enabled,
+        ) = rt.notification_categories_enabled();
         SettingsState {
             device_profile: rt.device_profile_state(),
             device_name: if name.is_empty() {
@@ -69,18 +75,10 @@ impl SettingsApi<'_> {
                 name
             },
             notifications_enabled: rt.notifications_enabled(),
-            clipboard_notification_enabled: rt.notification_category_enabled(
-                crate::host::notify::NotificationCategory::Clipboard,
-            ),
-            mishare_notification_enabled: rt.notification_category_enabled(
-                crate::host::notify::NotificationCategory::MiShare,
-            ),
-            phone_notification_enabled: rt.notification_category_enabled(
-                crate::host::notify::NotificationCategory::PhoneNotification,
-            ),
-            ringfind_notification_enabled: rt.notification_category_enabled(
-                crate::host::notify::NotificationCategory::RingFind,
-            ),
+            clipboard_notification_enabled,
+            mishare_notification_enabled,
+            phone_notification_enabled,
+            ringfind_notification_enabled,
             tray_flash_enabled: rt.tray_flash_enabled(),
             cross_device_flow_enabled: rt.cross_device_flow_enabled(),
             notification_relay_enabled: rt.notification_relay_enabled(),

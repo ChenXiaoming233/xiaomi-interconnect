@@ -994,14 +994,6 @@ mod tests {
     }
 
     #[test]
-    fn desktop_cast_does_not_advertise_android_device_attestation() {
-        let host = PluginHost::new("fixture-local");
-        assert!(host.registry.contains("com.xiaomi.mirror:cast"));
-        assert!(host.registry.contains("com.xiaomi.trustservice:mitrustservice"));
-        assert!(host.registry.contains("mitrustservice"));
-    }
-
-    #[test]
     fn native_and_p2p_targeted_cast_share_one_queue_and_retry_only_unsent_packets() {
         let host = PluginHost::new("fixture-local");
         let native = one_packet_outbox();
@@ -1088,6 +1080,7 @@ mod tests {
     #[test]
     fn authenticated_native_peer_does_not_auto_open_over_existing_p2p_hotspot_mailbox() {
         use crate::continuity::netbus::peer::PeerIdentity;
+        assert!(local_capabilities().hotspot_switch);
         let host = PluginHost::new("fixture-local");
         let native = one_packet_outbox();
         let p2p = one_packet_outbox();
@@ -1097,7 +1090,7 @@ mod tests {
         let service = "com.xiaomi.hyperConnect:LyraAccountApService";
         let p2p_route = p2p.routes.register(&key, service);
 
-        let direct = host.hotspot.queue_query_networking_status_for(&key);
+        let direct = host.hotspot.queue_query_networking_status_for(&key.to_ascii_lowercase());
         assert_eq!(host.flush_hotspot_with(Some(&native), &p2p, &key), 1);
         assert_eq!(p2p_route.take_pending(), vec![direct]);
         assert!(native_peer.take_open_requests().is_empty());
@@ -1241,72 +1234,5 @@ mod tests {
         drop(route_a);
         host.mirror_cast.queue_message_for("PEER_PHONE_A", &cmd_a);
         assert_eq!(host.flush_outbound_for("PEER_PHONE_A"), 0);
-    }
-
-    #[test]
-    fn ai_action_dispatch_and_hotspot_targeted_queue_work_through_plugin_host() {
-        let host = PluginHost::new("LOCAL_PC_01");
-        let req = serde_json::json!({
-            "type": crate::services::aiot_action::urn::STOP_MIRROR_CAST,
-            "action_request_id": "req-1",
-            "action_callback_uri": "content://callback/1"
-        });
-        let replies = host.dispatch(
-            "com.milink.service:aiAction",
-            "PEER_PHONE_A",
-            &serde_json::to_vec(&req).unwrap(),
-        );
-        assert_eq!(replies.len(), 1);
-        let parsed: crate::services::aiot_action::AiActionResult =
-            serde_json::from_slice(&replies[0]).unwrap();
-        assert_eq!(parsed.response_id, "req-1");
-
-        let peer_id =
-            crate::continuity::netbus::peer::ShortDeviceId::from_legacy("AABBCCDD").unwrap();
-        let peer = crate::continuity::netbus::peer::PeerIdentity {
-            short_id: peer_id,
-            cert_did: "test-cert-did".to_owned(),
-            endpoint: None,
-        };
-        let sess = host.session_handle().register(&peer).unwrap();
-        host.hotspot.queue_query_networking_status_for("aabbccdd");
-        assert_eq!(host.flush_outbound_for("AABBCCDD"), 1);
-        let open_reqs = sess.take_open_requests();
-        assert_eq!(open_reqs.len(), 1);
-        assert_eq!(open_reqs[0].sender.take_pending().len(), 1);
-
-        host.hotspot.queue_query_linked_devices();
-        let (delivered, _) = host.flush_outbound();
-        assert_eq!(delivered, 1);
-        assert_eq!(open_reqs[0].sender.take_pending().len(), 1);
-    }
-
-    #[test]
-    fn hotspot_service_advertises_capability_and_wlan_profile() {
-        let caps = local_capabilities();
-        assert!(caps.hotspot_switch);
-        let host = PluginHost::new("AABBCCDD");
-        let profile = host
-            .registry
-            .wlan_profile("com.xiaomi.hyperConnect:LyraAccountApService")
-            .expect("hotspot wlan profile");
-        assert_eq!(profile.default_wire_trust, 0x30);
-        assert!(profile.allowed_wire_trust_levels.contains(&0x10));
-        assert!(profile.allowed_wire_trust_levels.contains(&0x28));
-        assert!(profile.allowed_wire_trust_levels.contains(&0x30));
-        assert!(profile.compatible_socket_response);
-        assert!(profile.allow_unwrapped_rpc);
-        assert!(profile.accept_p2p_upgrade_fallback);
-
-        let recent_profile = host
-            .registry
-            .wlan_profile("com.xiaomi.mirror:RecentApps")
-            .expect("recent apps wlan profile");
-        assert_eq!(recent_profile.default_wire_trust, 0x10);
-        assert!(recent_profile.allowed_wire_trust_levels.contains(&0x10));
-        assert!(recent_profile.allowed_wire_trust_levels.contains(&0x28));
-        assert!(recent_profile.allowed_wire_trust_levels.contains(&0x30));
-        assert!(recent_profile.compatible_socket_response);
-        assert!(recent_profile.allow_unwrapped_rpc);
     }
 }

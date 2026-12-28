@@ -507,10 +507,7 @@ impl ControlCenterModal {
                     .id("ctrl-open-wifi-diagnostics")
                     .debug_selector(|| "settings-open-wifi-diagnostics".into())
                     .role(gpui::Role::Button)
-                    .aria_label(crate::i18n::tr(
-                        "无线网卡兼容性自检",
-                        "Wi-Fi Compatibility Self-Test",
-                    ))
+                    .aria_label(super::wifi_self_test::wifi_self_test_title())
                     .group("ctrl-wifi-diag-entry")
                     .w_full()
                     .h(px(44.0))
@@ -528,10 +525,7 @@ impl ControlCenterModal {
                             .flex_shrink_0()
                             .text_size(px(FONT_BODY_LG))
                             .text_color(palette.text_primary)
-                            .child(crate::i18n::tr(
-                                "无线网卡兼容性自检",
-                                "Wi-Fi Compatibility Self-Test",
-                            )),
+                            .child(super::wifi_self_test::wifi_self_test_title()),
                     )
                     .child(
                         div()

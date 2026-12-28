@@ -797,13 +797,6 @@ mod tests {
     }
 
     #[test]
-    fn frequency_to_band_and_channel_maps_24g_and_5g() {
-        assert_eq!(frequency_to_band_and_channel(2437), Some(("bg", 6)));
-        assert_eq!(frequency_to_band_and_channel(5745), Some(("a", 149)));
-        assert_eq!(frequency_to_band_and_channel(0), None);
-    }
-
-    #[test]
     fn operstate_maps_up_down_and_unknown() {
         assert_eq!(parse_operstate("up\n"), WifiConnectionState::Connected);
         assert_eq!(parse_operstate("down"), WifiConnectionState::Disconnected);

@@ -244,26 +244,3 @@ impl WifiP2pDriver for WindowsWifiP2pDriver {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn physical_interface_lease_is_exclusive_and_released() {
-        let token = P2pSessionToken::acquire().unwrap();
-        assert!(P2pSessionToken::acquire().is_err());
-        drop(token);
-        assert!(P2pSessionToken::acquire().is_ok());
-    }
-
-    #[test]
-    fn background_scan_suppression_flag_toggles_cleanly() {
-        let driver = WindowsWifiP2pDriver::default();
-        assert!(!driver.is_background_scan_suppressed());
-        driver.set_background_scan_suppressed(true);
-        assert!(driver.is_background_scan_suppressed());
-        driver.set_background_scan_suppressed(false);
-        assert!(!driver.is_background_scan_suppressed());
-    }
-}

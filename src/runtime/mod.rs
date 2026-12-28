@@ -786,12 +786,6 @@ mod native_mode_tests {
         assert!(runtime.engine.topics().is_enabled(&interconnect_core::sdk::TopicKey::Static(u32::from(crate::services::clipboard::topic_wire::UNIVERSAL_CLIPBOARD_TOPIC_ID)))
             == (runtime.cross_device_flow_enabled() && runtime.clipboard_sync_enabled()));
         assert!(runtime.p2p_client().is_err(), "未启动时不能凭空装配独立的业务代次");
-        let response = runtime.dispatch_daemon_value("clipboard.set_screen_locked", serde_json::json!({"locked": true}));
-        assert!(!response.ok);
-        assert_eq!(
-            response.error.as_ref().map(|e| e.code),
-            Some("unsupported_method")
-        );
         assert!(!runtime.is_screen_locked());
         runtime.set_screen_locked(true);
         assert!(runtime.is_screen_locked());

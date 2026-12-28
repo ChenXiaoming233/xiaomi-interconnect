@@ -1144,10 +1144,6 @@ mod tests {
             appkit_point_to_physical_px(100.0, 150.0, 500.0, 0.0),
             (100.0, 350.0)
         );
-    }
-
-    #[test]
-    fn logical_size_converts_to_physical_pixels_with_floor_clamp() {
         assert_eq!(logical_size_to_physical_px(390.0, 844.0, 2.0), (780, 1688));
         assert_eq!(logical_size_to_physical_px(0.0, 0.0, 2.0), (1, 1));
         assert_eq!(

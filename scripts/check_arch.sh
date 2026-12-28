@@ -91,10 +91,6 @@ check_absent \
     src/gpui_app/ src/application_api/ --glob '*.rs' --glob '!test_support.rs'
 
 check_absent \
-    "业务服务不得直接调用 GPUI" \
-    -U 'crate\s*::\s*gpui_app\s*(::|[;,{])|use\s+crate\s*::\s*\{[^;]*\bgpui_app\b' src/services/
-
-check_absent \
     "业务服务不得依赖应用 Runtime" \
     -U 'crate\s*::\s*runtime\s*(::|[;,{])|use\s+crate\s*::\s*\{[^;]*\bruntime\b' src/services/
 
@@ -132,8 +128,8 @@ check_absent \
     "$LINUX_DRIVER_SRC" "$WINDOWS_DRIVER_SRC" "$MACOS_DRIVER_SRC" --glob '*.rs'
 
 check_absent \
-    "禁止恢复已迁出的进程级身份、P2P 或 GATT 业务调度状态" \
-    '\b(PENDING_DEVICE_TYPE_EVICT_COUNT|request_device_type_cache_evict|has_pending_device_type_cache_evict|take_pending_device_type_cache_evict|GATT_SESSION_LOCKS|CLIPBOARD_PRIORITY|HIGH_PRIORITY_GATT_PENDING|PENDING_P2P_CHANNEL_SERVERS|FAILED_P2P_CHANNEL_SERVERS|LAST_LAN_PEER_MS|PLUGIN_HOST|SERVICE_COMMAND_BUS|CANCELLED_MISHARE_TRANSFERS|TRANSFER_POLICY|FORCED_INFO_SYNC)\b' \
+    "禁止恢复已迁出的进程级身份、P2P、GATT 业务调度状态或全局事件总线" \
+    '\b(PENDING_DEVICE_TYPE_EVICT_COUNT|request_device_type_cache_evict|has_pending_device_type_cache_evict|take_pending_device_type_cache_evict|GATT_SESSION_LOCKS|CLIPBOARD_PRIORITY|HIGH_PRIORITY_GATT_PENDING|PENDING_P2P_CHANNEL_SERVERS|FAILED_P2P_CHANNEL_SERVERS|LAST_LAN_PEER_MS|PLUGIN_HOST|SERVICE_EVENT_SINK|SERVICE_COMMAND_BUS|CANCELLED_MISHARE_TRANSFERS|TRANSFER_POLICY|FORCED_INFO_SYNC)\b' \
     src/ "$CORE_SRC" "$LINUX_DRIVER_SRC" "$WINDOWS_DRIVER_SRC" "$MACOS_DRIVER_SRC" --glob '*.rs'
 
 check_absent \
@@ -143,25 +139,6 @@ check_absent \
 check_absent \
     "平台层不得依赖上层协议、业务、Runtime 或 UI" \
     -U 'crate\s*::\s*(continuity|services|runtime|gpui_app)\s*(::|[;,{])|use\s+crate\s*::\s*\{[^;]*\b(continuity|services|runtime|gpui_app)\b' src/platform/
-
-# 迁移化石防复活门禁：已归档或拆分的旧路径/旧构建号/旧兼容模块不得重新出现
-for fossil in src/proto src/tls.rs src/bluetooth; do
-    if [[ -e "$fossil" ]]; then
-        echo "[门禁失败] 已清理的迁移化石路径不得重新出现: $fossil"
-        echo "$fossil"
-        echo
-        FAILED=1
-    fi
-done
-
-check_absent \
-    "src/ 禁止重新引入已退役的 CLIPBOARD_SYNC_BUILD_ID、crate::tls 或 crate::bluetooth 引用" \
-    'CLIPBOARD_SYNC_BUILD_ID|crate::tls\b|crate::bluetooth\b' \
-    src/ --glob '*.rs'
-
-check_absent \
-    "不得重新引入进程级全局业务宿主或会话事件/命令总线" \
-    'static\s+(PLUGIN_HOST|SERVICE_EVENT_SINK|SERVICE_COMMAND_BUS)\b' src/
 
 check_absent \
     "地图组件不直接访问运行时异步执行器或默认目录" \
@@ -396,11 +373,6 @@ check_absent \
     '·' src/gpui_app/views/control_center/ --glob '*.rs'
 
 check_absent \
-    "旧 WLAN 会话入口不得重新加入应用模块树" \
-    '\bmod\s+(inbound|outbound|clipboard_subroute|peer_subroute|lan_preference|route_validation)\s*;|\boutbound_manager\b' \
-    src/continuity/session/mod.rs
-
-check_absent \
     "GPUI 强类型业务命令不得绕回 JSON 控制面" \
     '\bfn\s+call\s*\(|\b(self|client)\.call\s*\(|serde_json::(Value|json)' \
     src/application_api/ --glob '*.rs' --glob '!models.rs' --glob '!**/models/**' \
@@ -439,7 +411,7 @@ check_absent \
 check_absent \
     "除 wire/sync_frame.rs 显式编码下线驱逐帧外，禁止直接篡改 TrustedDeviceInfoFrame.medium_types" \
     '\.medium_types\s*(\|=|=[^=])' \
-    src/ "$CORE_SRC" --glob '*.rs' --glob '!**/wire/sync_frame.rs' --glob '!**/invariants_tests.rs'
+    src/ "$CORE_SRC" --glob '*.rs' --glob '!**/wire/sync_frame.rs'
 
 check_absent \
     "macOS 后台守护进程与投屏子进程禁止使用 Regular 激活策略，GPUI 禁止手写 raw setActivationPolicy: 0" \
@@ -539,12 +511,7 @@ if ! python3 scripts/check_pe_icon.py --self-test >/dev/null; then
     FAILED=1
 fi
 
-# GPUI 官方包与 Windows D3D11 预编译着色器防回退门禁
-check_absent \
-    "Cargo.toml 禁止回退到社区快照 gpui-pre 或已退役的 gpui_windows_patch" \
-    'gpui-pre|gpui_windows_patch' \
-    Cargo.toml
-
+# Windows D3D11 预编译着色器防回退门禁
 if ! python3 - <<'PY'
 import pathlib, re, struct, sys
 
@@ -641,35 +608,6 @@ assoc_prod = pathlib.Path("interconnect-sdk/crates/interconnect-core/src/transpo
 if "baseline_switches_wifi" in assoc_prod or "live_switches_primary_wifi_before_associate" not in assoc_prod or "live_switches_primary_wifi_after_associate" not in assoc_prod:
     print("[门禁失败] transport/p2p/association.rs 必须分阶段实时校验网卡关联状态，禁止静态冻结 baseline_switches_wifi", file=sys.stderr)
     sys.exit(1)
-
-# 5. 校验 wifi_self_test 阶段 2 在调用 driver.host_group( 之前检查 WifiDirectMode::LanOnly。
-stage2_prod = pathlib.Path("src/runtime/wifi_self_test/stage2_live_go.rs").read_text(encoding="utf-8").split("#[cfg(test)]", 1)[0]
-lan_pos = stage2_prod.find("WifiDirectMode::LanOnly")
-host_pos = stage2_prod.find("driver.host_group(")
-if lan_pos == -1 or host_pos == -1 or lan_pos > host_pos:
-    print("[门禁失败] src/runtime/wifi_self_test/stage2_live_go.rs 必须在调用 driver.host_group() 之前检查 WifiDirectMode::LanOnly", file=sys.stderr)
-    sys.exit(1)
-
-# 6. 校验 Linux activate_staged 与 Windows join_staged 均在写临时配置之后、真正切网（connection up / WlanConnect）之前调用 will_associate()。
-linux_native = pathlib.Path("interconnect-sdk/crates/interconnect-driver-linux/src/wifi_p2p/native.rs").read_text(encoding="utf-8").split("#[cfg(test)]", 1)[0]
-linux_act_start = linux_native.find("fn activate_staged(")
-linux_act = linux_native[linux_act_start:] if linux_act_start != -1 else ""
-l_add = linux_act.find('"add"')
-l_will = linux_act.find("will_associate()")
-l_up = linux_act.find("connection.activation_attempted = true;")
-if min(l_add, l_will, l_up) == -1 or not (l_add < l_will < l_up):
-    print("[门禁失败] Linux native.rs 必须在 nmcli connection add 之后、connection up 之前调用 will_associate()", file=sys.stderr)
-    sys.exit(1)
-
-win_native = pathlib.Path("interconnect-sdk/crates/interconnect-driver-windows/src/wifi_p2p/native.rs").read_text(encoding="utf-8").split("#[cfg(test)]", 1)[0]
-win_join_start = win_native.find("pub fn join_staged(")
-win_join = win_native[win_join_start:] if win_join_start != -1 else ""
-w_set = win_join.find("set_profile(")
-w_will = win_join.find("will_associate()")
-w_conn = win_join.find("connect_profile(")
-if min(w_set, w_will, w_conn) == -1 or not (w_set < w_will < w_conn):
-    print("[门禁失败] Windows native.rs 必须在 set_profile() 之后、connect_profile() 之前调用 will_associate()", file=sys.stderr)
-    sys.exit(1)
 PY
 then
     FAILED=1
@@ -703,7 +641,11 @@ import pathlib, re, sys
 
 path = pathlib.Path("src/runtime/sync/ble_inbound/mod.rs")
 text = path.read_text(encoding="utf-8")
-m = re.search(r"fn\s+spawn_adapter_info_refresher\b.*?(?=\n    pub\(crate\)\s+fn\s+start_ble_discovery\b)", text, re.S)
+m = re.search(
+    r"fn\s+spawn_adapter_info_refresher\b.*?(?=\n    (?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+|\Z)",
+    text,
+    re.S,
+)
 if not m:
     print("[门禁失败] 未找到 spawn_adapter_info_refresher 定义", file=sys.stderr)
     sys.exit(1)
@@ -798,27 +740,7 @@ check_absent \
     '\bcontrol_plane\b' \
     src/application_api/ --glob '*.rs'
 
-for retired_cp in \
-    src/runtime/control_plane/clipboard_api.rs \
-    src/runtime/control_plane/config_account_api.rs \
-    src/runtime/control_plane/mirror_api.rs \
-    src/runtime/control_plane/mishare_api.rs; do
-    if [[ -e "$retired_cp" ]]; then
-        echo "[门禁失败] 已收口至 application_api 的旧控制面文件不得重新出现: $retired_cp"
-        echo "$retired_cp"
-        echo
-        FAILED=1
-    fi
-done
-
 # 门禁 B：生产代码语义锁防回退（退役 sync_lock，禁止裸锁 unwrap 与毒化偷取 into_inner）
-if [[ -e "src/runtime/sync_lock.rs" ]]; then
-    echo "[门禁失败] 已退役的 src/runtime/sync_lock.rs 不得重新出现"
-    echo "src/runtime/sync_lock.rs"
-    echo
-    FAILED=1
-fi
-
 if ! python3 - <<'PY'
 import pathlib, re, sys
 

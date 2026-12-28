@@ -226,36 +226,14 @@ mod tests {
         assert!(!decoder.decode_annex_b_opts(&sps_only, true, &mut frames));
         assert!(matches!(decoder, MirrorVideoDecoder::VideoToolbox(_)));
 
-        // 若本机具备 ffmpeg，构造真实 64x64 H.264 IDR 验证降级后立即重放并产出 YUV 帧。
-        let Ok(output) = std::process::Command::new("ffmpeg")
-            .args([
-                "-loglevel",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc=size=64x64:rate=1",
-                "-frames:v",
-                "1",
-                "-c:v",
-                "libx264",
-                "-tune",
-                "zerolatency",
-                "-pix_fmt",
-                "yuv420p",
-                "-f",
-                "h264",
-                "pipe:1",
-            ])
-            .output()
-        else {
-            return;
-        };
-        if !output.status.success() || output.stdout.is_empty() {
+        // 仅当本机存在软件回退后端时，用内嵌最小 64x64 H.264 IDR 验证降级后立即重放并产出 YUV 帧。
+        if LinuxAvCodecDecoder::new(VideoCodec::H264).is_none()
+            && FfmpegYuvPipeDecoder::new(VideoCodec::H264).is_none()
+        {
             return;
         }
 
-        let decoded = decoder.decode_annex_b_opts(&output.stdout, true, &mut frames);
+        let decoded = decoder.decode_annex_b_opts(libav::MINIMAL_H264_64X64_IDR, true, &mut frames);
         assert!(
             !matches!(decoder, MirrorVideoDecoder::VideoToolbox(_)),
             "SessionInitFailed 后应已切换为回退解码器"

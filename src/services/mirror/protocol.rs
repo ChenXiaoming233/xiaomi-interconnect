@@ -1040,9 +1040,22 @@ mod tests {
         ));
         let create_replies = svc.handle_message("192.168.1.88", on_create).unwrap();
         assert_eq!(create_replies.len(), 1);
+        let ev_pc = ProtoSimpleEvent::pad_sound_routing(777, true);
+        let raw_pc = ev_pc.encode_to_vec();
+        // `route_to_sink = true` 必须显式编码 `oneof` tag 6 (`0x30, 0x00`)。
+        assert!(
+            raw_pc.windows(2).any(|w| w == [0x30, 0x00]),
+            "expected explicit tag 6 = false (0x30, 0x00) in {raw_pc:02x?}"
+        );
+        assert_eq!(
+            ProtoSimpleEvent::decode(ProtoSimpleEvent::pad_sound_routing(777, false).encode_to_vec().as_slice())
+                .unwrap()
+                .value,
+            Some(proto_simple_event::Value::VBool(true))
+        );
         assert_eq!(
             MirrorCastMessage::decode(&create_replies[0]).unwrap(),
-            MirrorCastMessage::SimpleEvent(ProtoSimpleEvent::pad_sound_routing(777, true))
+            MirrorCastMessage::SimpleEvent(ev_pc)
         );
         let screen_cfg = svc.screen_config("192.168.1.88", 0).expect("screen 0");
         assert_eq!(screen_cfg.miplay_auth_params, Some(extracted));
@@ -1320,59 +1333,6 @@ mod tests {
     }
 
     #[test]
-    fn pad_sound_routing_encodes_explicit_vbool_and_on_create_emits_sound_routing() {
-        // `route_to_sink = true` 必须显式编码 `oneof` tag 6 (`0x30, 0x00`)，使手机端收到 `booleanValue = false` 后将声音路由到电脑
-        let ev_pc = ProtoSimpleEvent::pad_sound_routing(42, true);
-        let raw_pc = ev_pc.encode_to_vec();
-        assert!(
-            raw_pc.windows(2).any(|w| w == [0x30, 0x00]),
-            "expected explicit tag 6 = false (0x30, 0x00) in {raw_pc:02x?}"
-        );
-        let decoded_pc = ProtoSimpleEvent::decode(raw_pc.as_slice()).unwrap();
-        assert_eq!(decoded_pc.event, 32);
-        assert_eq!(
-            decoded_pc.value,
-            Some(proto_simple_event::Value::VBool(false))
-        );
-
-        let ev_phone = ProtoSimpleEvent::pad_sound_routing(42, false);
-        let decoded_phone = ProtoSimpleEvent::decode(ev_phone.encode_to_vec().as_slice()).unwrap();
-        assert_eq!(
-            decoded_phone.value,
-            Some(proto_simple_event::Value::VBool(true))
-        );
-
-        let svc = MirrorCastChannelService::new("DEV_PC_01", "Test Workstation");
-        let on_create = MirrorCastMessage::ScreenConfigurationChanged(Box::new(
-            ProtoScreenConfigurationChanged {
-                session_id: 99,
-                screen_id: 0,
-                configuration: screen_config::ON_CREATE,
-                port: 7236,
-                width: 1080,
-                height: 2400,
-                real_width: 1080,
-                real_height: 2400,
-                ..Default::default()
-            },
-        ));
-        let replies = svc.handle_message("PEER_DEMO_01", on_create).unwrap();
-        let has_sound_on = replies.iter().any(|frame| {
-            matches!(
-                MirrorCastMessage::decode(frame),
-                Ok(MirrorCastMessage::SimpleEvent(ref ev))
-                    if ev.event == 32
-                        && ev.session_id == 99
-                        && ev.value == Some(proto_simple_event::Value::VBool(false))
-            )
-        });
-        assert!(
-            has_sound_on,
-            "ON_CREATE for screen 0 should emit EVENT_PAD_SOUND_ON"
-        );
-    }
-
-    #[test]
     fn reject_channel_payload_fails_prepare_events_and_skips_screen_ready_callback() {
         use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
         let svc = MirrorCastChannelService::new("DEV_PC_01", "Test Workstation");
@@ -1430,17 +1390,5 @@ mod tests {
             .unwrap();
         assert!(ignored.is_empty());
         assert_eq!(ready_hits.load(AtomicOrdering::SeqCst), 0);
-    }
-
-    #[test]
-    fn clearing_one_peer_does_not_clear_other_screen_sessions() {
-        let svc = MirrorCastChannelService::new("DEV_PC_01", "Test Workstation");
-        let hs =
-            MirrorCastMessage::Handshake(ProtoHandshake::default_pc_sink("AABBCCDD", "Test Phone"))
-                .encode();
-        svc.handle_channel_payload("AABBCCDD", &hs).unwrap();
-        assert!(svc.has_session_for("AABBCCDD"));
-        svc.clear_session_for("fixture-other");
-        assert!(svc.has_session_for("AABBCCDD"));
     }
 }

@@ -1052,10 +1052,6 @@ mod tests {
                 ScreenConfigKind::BenignRuntimeEvent(_)
             ));
         }
-    }
-
-    #[test]
-    fn screen_config_outside_0_to_14_classified_as_unknown() {
         for code in [-1, 15, 16, 99, i32::MAX] {
             assert_eq!(
                 classify_screen_config(code),

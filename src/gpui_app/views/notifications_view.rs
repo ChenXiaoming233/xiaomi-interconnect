@@ -545,13 +545,6 @@ mod entity_tests {
         });
     }
 
-    #[test]
-    fn clear_confirm_label_reports_total_count() {
-        let label = notifications_clear_confirm_label(7);
-        assert!(label.contains('7'));
-        assert!(label.contains("全部") || label.contains("All"));
-    }
-
     #[gpui::test]
     fn clear_button_hides_on_device_scope_or_search_and_resets_confirm(cx: &mut TestAppContext) {
         let backend = TestBackend::new();

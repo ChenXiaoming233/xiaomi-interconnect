@@ -628,15 +628,6 @@ impl SessionHandle {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn open_stream(
-        &self,
-        peer: ShortDeviceId,
-        service: &str,
-    ) -> anyhow::Result<ChannelSender> {
-        self.open_channel(peer, service, None, None)
-    }
-
     /// 请求新通道，不发送占位消息；租约可用于取消尚未完成的协商。
     pub(crate) fn open_channel(
         &self,
@@ -1450,17 +1441,17 @@ mod tests {
         ));
         let peer = PeerIdentity::from_authenticated(Some("ABCDEF01"), "fixture-did", None).unwrap();
         let registration = handle.register(&peer).unwrap();
-        let first = handle.open_stream(peer.short_id, "fixture-stream").unwrap();
+        let first = handle.open_channel(peer.short_id, "fixture-stream", None, None).unwrap();
         first.close();
-        let second = handle.open_stream(peer.short_id, "fixture-stream").unwrap();
+        let second = handle.open_channel(peer.short_id, "fixture-stream", None, None).unwrap();
         second.close();
-        assert!(handle.open_stream(peer.short_id, "fixture-stream").is_err());
+        assert!(handle.open_channel(peer.short_id, "fixture-stream", None, None).is_err());
         let requests = registration.take_open_requests();
         assert_eq!(requests.len(), 2);
         assert!(requests.iter().all(
             |request| !request.sender.is_current() && request.sender.take_pending().is_empty()
         ));
-        let third = handle.open_stream(peer.short_id, "fixture-stream").unwrap();
+        let third = handle.open_channel(peer.short_id, "fixture-stream", None, None).unwrap();
         let live = registration.take_open_requests().pop().unwrap();
         assert!(live.sender.is_current());
         assert!(live.sender.take_pending().is_empty());

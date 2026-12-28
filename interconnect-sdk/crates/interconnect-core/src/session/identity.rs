@@ -517,7 +517,7 @@ pub fn local_network_infos(peer_on_lan: Option<bool>, p2p: &crate::transport::p2
 
 #[cfg(test)]
 mod tests {
-    use super::{build_local_trusted_device_info, local_network_infos};
+    use super::build_local_trusted_device_info;
     use crate::{
         domain::{hardware::HardwareDescriptor, peer::ShortDeviceId},
         host_api::{
@@ -601,19 +601,5 @@ mod tests {
             DeviceInfoExchange::Request { device } => assert_eq!(device.medium_types, 0),
             _ => panic!("expected DeviceInfoExchange::Request"),
         }
-    }
-
-    #[test]
-    fn p2p_medium_is_only_advertised_when_supported() {
-        let policy = crate::transport::p2p::P2pPolicy::default();
-        let infos = local_network_infos(None, &policy);
-        let declares_p2p = infos
-            .iter()
-            .any(|info| info.medium_type == crate::transport::p2p::P2P_MEDIUM_TYPE);
-        assert_eq!(
-            declares_p2p,
-            policy.p2p_advertise_medium_for(None)
-        );
-        assert!(infos.iter().any(|info| info.medium_type == 0x100));
     }
 }

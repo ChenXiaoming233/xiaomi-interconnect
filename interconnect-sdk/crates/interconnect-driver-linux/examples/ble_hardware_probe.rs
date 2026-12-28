@@ -15,9 +15,9 @@ fn main() {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     use interconnect_core::driver_api::{
-        BleAdvConfig, BleDriver, BleScanConfig, BoxFuture, GattCharacteristicDefinition,
-        GattConnectionId, GattNotification, GattNotificationTarget, GattNotifyMode,
-        GattPeripheralHandler, GattRequestError, GattResult, GattServiceConfig,
+        BleAdvConfig, BleDriver, BleScanConfig, BleScanMode, BoxFuture,
+        GattCharacteristicDefinition, GattConnectionId, GattNotification, GattNotificationTarget,
+        GattNotifyMode, GattPeripheralHandler, GattRequestError, GattResult, GattServiceConfig,
         GattServiceDefinition, GattWriteContext,
     };
     use interconnect_driver_linux::ble::{
@@ -93,10 +93,12 @@ async fn main() -> anyhow::Result<()> {
 
     fn probe_adv_config() -> BleAdvConfig {
         BleAdvConfig {
+            // 与驱动测试共用虚构厂商标识，探针不携带真实设备或账号数据。
+            manufacturer_id: 0xffff,
+            manufacturer_data: vec![0],
+            legacy_service_uuid: uuid::Uuid::from_u128(SERVICE_UUID),
+            extended_service_data: None,
             local_name: Some("SDK".into()),
-            service_uuids: vec![SERVICE_UUID],
-            discoverable: true,
-            ..Default::default()
         }
     }
 
@@ -130,17 +132,27 @@ async fn main() -> anyhow::Result<()> {
         "discovery" => {
             let driver = LinuxBleDriver::new().await?;
             for _ in 0..2 {
-                let mut scanner = driver.start_scanner(BleScanConfig::default()).await?;
-                tokio::time::sleep(Duration::from_millis(300)).await;
+                let (observations, mut rx) = tokio::sync::mpsc::channel(1);
+                let mut scanner = driver
+                    .start_scanner(BleScanConfig {
+                        mode: BleScanMode::LowPower,
+                        filter: Default::default(),
+                        observations,
+                    })
+                    .await?;
+                // 只验证发现租约，持续消费观察结果以免阻塞扫描任务，不要求附近有设备。
+                let deadline = tokio::time::Instant::now() + Duration::from_millis(300);
+                while let Ok(Some(_)) = tokio::time::timeout_at(deadline, rx.recv()).await {}
                 scanner.stop().await;
                 tokio::time::sleep(Duration::from_millis(300)).await;
             }
             println!("LE 发现租约连续开启与释放通过");
         }
         "acquire-notify" => {
-            let driver =
-                LinuxBleDriver::with_notification_mode(LinuxNotificationMode::VerifiedAcquireNotify)
-                    .await?;
+            let driver = LinuxBleDriver::with_notification_mode(
+                LinuxNotificationMode::VerifiedAcquireNotify,
+            )
+            .await?;
             let handler = Arc::new(ProbeHandler::default());
             let mut server = driver
                 .start_peripheral(probe_service_config(handler.clone()))
@@ -159,7 +171,9 @@ async fn main() -> anyhow::Result<()> {
             println!("已观察到多个订阅连接；请人工确认两个客户端各自只收到自己的标签及数据。");
         }
         other => {
-            anyhow::bail!("未知探针模式 {other}，可选: adapter | roles | discovery | acquire-notify");
+            anyhow::bail!(
+                "未知探针模式 {other}，可选: adapter | roles | discovery | acquire-notify"
+            );
         }
     }
 

@@ -9,12 +9,14 @@ use crate::services::clipboard::history::OutboundClipboardHistory;
 
 fn prepare_receiver(fixture: &Fixture, runtime: &Arc<Runtime>) -> ShortDeviceId {
     let generation = runtime.account_session_generation();
-    let attempt = Preparation::begin(runtime, ACCOUNT, generation, IndependentIdentity::LanReceiver).unwrap();
-    let paths = BootstrapPaths::for_data_dir(&attempt.pending);
+    // 直接写入已签发的待发布档案，不在调用正式申请流程前短暂持有申请锁。
+    // 这样夹具只模拟“云端签发已完成”的状态，不把文件锁生命周期引入回环测试。
+    let pending = root(&fixture.root, ACCOUNT).join("pending");
+    std::fs::create_dir_all(&pending).unwrap();
+    let paths = BootstrapPaths::for_data_dir(&pending);
     let (profile, identity) = fixture.authority.identity_with_device_type(ACCOUNT, DEVICE_TYPE);
     profile.save(&paths.profile).unwrap();
     identity.save(&paths.identity).unwrap();
-    drop(attempt);
     let owner = runtime.clone();
     crate::host::async_rt::block_on(async move { owner.enrol_lan_receiver(generation).await }).unwrap();
     ShortDeviceId::from_cert_did(&identity.did).unwrap()

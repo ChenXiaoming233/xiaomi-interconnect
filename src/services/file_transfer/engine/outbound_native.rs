@@ -42,6 +42,20 @@ fn format_closed_negotiation_error(snapshot: &ChannelSnapshot) -> String {
     }
 }
 
+/// 解包原生互传控制帧，兼容同一 WLAN 通道上穿插的 Express TLV 控制消息。
+///
+/// 副接收端可能在原生请求前主动发送一次协商帧。握手和未完成的 TLV
+/// 分片都不属于当前原生请求，完整的 `Bytes` 帧则取出其中的 Protobuf 载荷。
+fn decode_native_control_packet(packet: &[u8]) -> Result<Option<Vec<u8>>> {
+    let inner = unwrap_packet_bytes(packet)?;
+    match TlvExpressFrame::decode(inner) {
+        Ok(TlvExpressFrame::Handshake(_)) => Ok(None),
+        Ok(TlvExpressFrame::Bytes(bytes)) if bytes.msg_type == 0 => Ok(Some(bytes.data)),
+        Ok(_) => Ok(None),
+        Err(_) => Ok(Some(inner.to_vec())),
+    }
+}
+
 impl FileTransferEngine {
     /// 等待 SDK 已认证逻辑路由交付数据流，不启动额外的 WLAN 物理会话。
     pub(crate) fn send_file_via_native_wlan(
@@ -198,11 +212,10 @@ impl FileTransferEngine {
                 Err(error) if is_kcp_timeout(&error) => continue,
                 Err(error) => return Err(error),
             };
-            let inner = unwrap_packet_bytes(&packet)?;
-            if matches!(TlvExpressFrame::decode(inner), Ok(TlvExpressFrame::Handshake(_))) {
+            let Some(inner) = decode_native_control_packet(&packet)? else {
                 continue;
-            }
-            let proto = MiShareFileSendProtocol::decode(inner)?;
+            };
+            let proto = MiShareFileSendProtocol::decode(inner.as_slice())?;
             if proto.tag == MISHARE_TAG_FILE_SEND_RESPONSE {
                 ensure!(Instant::now() < deadline && active(), "互传确认已超时或取消");
                 let response = MiShareFileSendRequestResponse::decode(proto.body.as_slice())?;
@@ -215,14 +228,14 @@ impl FileTransferEngine {
                 }
             }
             if matches!(proto.tag, MISHARE_TAG_FILE_SEND_CANCEL | MISHARE_TAG_FILE_SEND_ERROR) {
-                if let Some(reply) = control.handle(self, inner, None, || active() && stream.pump_keepalive().is_ok()) {
+                if let Some(reply) = control.handle(self, inner.as_slice(), None, || active() && stream.pump_keepalive().is_ok()) {
                     if let Ok(wrapped) = wrap_packet_bytes(&reply) {
                         let _ = stream.send_control_packet(&wrapped);
                     }
                 }
                 bail!("手机取消或中止了隔空互传 (tag={})", proto.tag);
             }
-            if let Some(reply) = control.handle(self, inner, None, || active() && stream.pump_keepalive().is_ok()) {
+            if let Some(reply) = control.handle(self, inner.as_slice(), None, || active() && stream.pump_keepalive().is_ok()) {
                 stream.send_control_packet(&wrap_packet_bytes(&reply)?)?;
             }
         };
@@ -258,22 +271,19 @@ impl FileTransferEngine {
             if parse_file_stream_accept(&packet).is_ok() {
                 break packet;
             }
-            if let Ok(inner) = unwrap_packet_bytes(&packet) {
+            if let Some(inner) = decode_native_control_packet(&packet)? {
                 // 部分兼容端会在文件请求已通过后补发 Express 探测。它不代表文件流许可，
                 // 继续使用原截止时间等待严格的 type-2 帧，不能因此改走旁路或提前写入文件。
-                if matches!(TlvExpressFrame::decode(inner), Ok(TlvExpressFrame::Handshake(_))) {
-                    continue;
-                }
-                if let Ok(proto) = MiShareFileSendProtocol::decode(inner) {
+                if let Ok(proto) = MiShareFileSendProtocol::decode(inner.as_slice()) {
                     if matches!(proto.tag, MISHARE_TAG_FILE_SEND_CANCEL | MISHARE_TAG_FILE_SEND_ERROR) {
-                        if let Some(reply) = control.handle(self, inner, None, || active()) {
+                        if let Some(reply) = control.handle(self, inner.as_slice(), None, || active()) {
                             if let Ok(wrapped) = wrap_packet_bytes(&reply) {
                                 let _ = stream.send_control_packet(&wrapped);
                             }
                         }
                         bail!("手机取消或中止了隔空互传 (tag={})", proto.tag);
                     }
-                    if let Some(reply) = control.handle(self, inner, None, || active()) {
+                    if let Some(reply) = control.handle(self, inner.as_slice(), None, || active()) {
                         stream.send_control_packet(&wrap_packet_bytes(&reply)?)?;
                         continue;
                     }
@@ -309,22 +319,22 @@ impl FileTransferEngine {
                 true
             },
             |packet| {
-                let Ok(inner) = unwrap_packet_bytes(packet) else {
+                let Ok(Some(inner)) = decode_native_control_packet(packet) else {
                     return OutboundStreamControlAction::Ignore;
                 };
-                let Ok(proto) = MiShareFileSendProtocol::decode(inner) else {
+                let Ok(proto) = MiShareFileSendProtocol::decode(inner.as_slice()) else {
                     return OutboundStreamControlAction::Ignore;
                 };
                 if matches!(proto.tag, MISHARE_TAG_FILE_SEND_CANCEL | MISHARE_TAG_FILE_SEND_ERROR) {
                     let reply = control
-                        .handle(self, inner, None, || active())
+                        .handle(self, inner.as_slice(), None, || active())
                         .and_then(|resp| wrap_packet_bytes(&resp).ok());
                     return OutboundStreamControlAction::Abort {
                         reply,
                         reason: format!("手机取消或中止了隔空互传 (tag={})", proto.tag),
                     };
                 }
-                if let Some(reply) = control.handle(self, inner, None, || active()) {
+                if let Some(reply) = control.handle(self, inner.as_slice(), None, || active()) {
                     if let Ok(wrapped) = wrap_packet_bytes(&reply) {
                         return OutboundStreamControlAction::Reply(wrapped);
                     }
@@ -418,22 +428,24 @@ impl FileTransferEngine {
                     }
                     Err(error) => return Err(error),
                 };
-                let inner = unwrap_packet_bytes(&packet)?;
-                let response = MiShareFileSendProtocol::decode(inner)?;
+                let Some(inner) = decode_native_control_packet(&packet)? else {
+                    continue;
+                };
+                let response = MiShareFileSendProtocol::decode(inner.as_slice())?;
                 if response.tag == MISHARE_TAG_FILE_SEND_COMPLETE_RESPONSE {
                     let confirmation = MiShareFileSendCompleteResponse::decode(response.body.as_slice())?;
                     validate_mishare_complete_response(transfer_id, peer_task_id, &confirmation)?;
                     break;
                 }
                 if matches!(response.tag, MISHARE_TAG_FILE_SEND_CANCEL | MISHARE_TAG_FILE_SEND_ERROR) {
-                    if let Some(reply) = control.handle(self, inner, None, || !self.is_cancelled(transfer_id)) {
+                    if let Some(reply) = control.handle(self, inner.as_slice(), None, || !self.is_cancelled(transfer_id)) {
                         if let Ok(wrapped) = wrap_packet_bytes(&reply) {
                             let _ = stream.send_control_packet(&wrapped);
                         }
                     }
                     bail!("手机取消或中止了隔空互传 (tag={})", response.tag);
                 }
-                if let Some(reply) = control.handle(self, inner, None, || !self.is_cancelled(transfer_id)) {
+                if let Some(reply) = control.handle(self, inner.as_slice(), None, || !self.is_cancelled(transfer_id)) {
                     let _ = stream.send_control_packet(&wrap_packet_bytes(&reply)?);
                 }
             }
@@ -532,6 +544,54 @@ mod tests {
         assert_eq!(
             format_closed_negotiation_error(&ChannelSnapshot::default()),
             "互传通道在协商完成前已关闭"
+        );
+    }
+
+    #[test]
+    fn native_control_packet_extracts_tlv_bytes_and_skips_other_express_frames() {
+        let message = MiShareFileSendProtocol {
+            tag: MISHARE_TAG_FILE_SEND_RESPONSE,
+            version: 1,
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let plain = wrap_packet_bytes(&message).unwrap();
+        assert_eq!(
+            decode_native_control_packet(&plain).unwrap(),
+            Some(message.clone())
+        );
+
+        let tlv = TlvExpressFrame::Bytes(TlvBytes {
+            version: 1,
+            data: message.clone(),
+            msg_type: 0,
+        })
+        .encode();
+        let wrapped_tlv = wrap_packet_bytes(&tlv).unwrap();
+        assert_eq!(
+            decode_native_control_packet(&wrapped_tlv).unwrap(),
+            Some(message)
+        );
+
+        let handshake = TlvExpressFrame::Handshake(TlvHandshake {
+            port_or_channel: 14930,
+            ..Default::default()
+        })
+        .encode();
+        assert_eq!(
+            decode_native_control_packet(&wrap_packet_bytes(&handshake).unwrap()).unwrap(),
+            None
+        );
+
+        let fragment = TlvExpressFrame::Bytes(TlvBytes {
+            version: 1,
+            data: vec![0x08],
+            msg_type: 1,
+        })
+        .encode();
+        assert_eq!(
+            decode_native_control_packet(&wrap_packet_bytes(&fragment).unwrap()).unwrap(),
+            None
         );
     }
 

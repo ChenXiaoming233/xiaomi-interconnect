@@ -1,5 +1,28 @@
 # 模块 02：小米互传与隔空投送 (`MiShare`)
 
+## 小米电脑双身份局域网接收
+
+在「设置 → 设备互联」保持「小米电脑」和跨设备流转开启。在「高级网络设置」打开「纯局域网接收」，首次点击「确认申请并开启」才会向小米申请第二份设备证书。手机和电脑需登录同一账号，并能在局域网内互相发现、访问。手机分享时选择名称带「（局域网）」的目标。手机可能缓存或合并名称，需结合电脑的监听状态和传输介质判定。
+
+- 主身份 `PC (4)` 保留原证书、发现、剪贴板、通知、投屏、互传收发和直连策略。手机选中原目标仍可能请求 P2P。副身份失败时不代替用户改选主目标。
+- 副身份 `OTHER_PC (21)` 使用独立设备 ID、证书、可信库和 KCP 端口。只在小米电脑主服务就绪时运行。关闭开关、停用跨设备流转、切换主身份或退出账号会停止接收端。再次启用复用该账号已签发的档案。
+- 停止时立即撤下副身份的拨号入口。若 SDK 清理超时，运行时保留旧引擎，直到确认停止后才允许重新监听。开关按账号保留用户的最新选择，主身份可以继续运行。若界面提示仍在停止，请稍后重试，无需重新申请证书。
+- 副身份只通过 mDNS 发现，物理同步不带 `wifi_capabilities` 或介质 32，可信同步的 `medium_types` 保持 0。只发布 `com.miui.mishare.connectivity:miLyraShare`，标志为 1，不带业务数据。认证后的 WLAN 互传支持 `pcmanager:miLyraShareTransfer` 和 `com.miui.mishare.connectivity:miLyraShareTransfer`，要求同账号认证与线路信任值 `0x30`。两者共用主身份的收件确认、保存目录和任务历史。支持本次连接协商的 Express 数据端口，不为副身份开放固定 TCP 入口。
+
+### 兼容性与验收
+
+[社区 Windows 11 与 HyperOS 的 LAN-only 记录](https://github.com/q1hangfpv/mi-hyperconnect-lite/blob/c7d1cafd1c0a252ae391ba7a0059428c0bf882c1/docs/LAN-ONLY.md)验证了独立类型 21 收件。2026-12-27，本项目在 macOS 上用测试证书和回环网络同时连接主、副身份。模拟手机分别通过两个完整服务名发送文件，接收内容逐字节一致，主身份剪贴板仍可用，关闭副身份后主身份继续发送。该测试未使用真实账号、无线网卡或手机分享页。
+
+真机验收时先用主身份连接手机、建立剪贴板会话，再开副身份，从系统分享页选局域网目标分别发送小文件和大文件。核对请求为 `medium=128`、文件内容一致、主 Wi-Fi 关联未变化、剪贴板仍正常。关闭副身份后复测原目标的收发和其他业务。双身份能否同时显示以及不同版本手机选择的介质仍待实测。
+
+### Windows 主身份的 P2P 兼容
+
+电脑建组时在成功应答 `Response(0).upgrade` 内携带 `ServerAvailable`，换钥后的新请求也遵循此规则。确认和宽限期满只交接监听，不重复下发独立升级帧。手机建组时仍可接收独立的加密建组参数。
+
+`WifiP2pConfig` 的字段 5 传信道号。Windows 按本次建组的 IPv4 地址定位虚拟接口，查询其实际工作频率并换算为信道号。主 Wi-Fi 可能与 GO 不同频，无法确认时填 0。字段 5 参考[社区协议定义](https://github.com/q1hangfpv/mi-hyperconnect-lite/blob/c7d1cafd1c0a252ae391ba7a0059428c0bf882c1/crates/proto/proto/lyra.proto#L252-L259)，字段 6 的设备类型和频段编码仍需真机复核。
+
+[Windows 11 与 HyperOS 4 的反馈](https://github.com/YunZiA/xiaomi-interconnect/issues/4#issuecomment-8101551474)显示，手机开始关联后仍可能遇到驱动拒绝（`status_code=12`）。如需单独试验手机建组，给后台进程设置 `MISHARE_WINDOWS_VIRTUAL_GO=0` 后重启，仍须满足主身份的直连和切网偏好。单网卡加入手机组可能打断主 Wi-Fi 约 3–5 秒。移除变量并重启可恢复默认的本地建组能力。该开关不影响副身份。
+
 ## MacBook 模式
 
 业务引擎仍按 `miShareBasic` 归并服务别名，外部声明和线路目标独立配置。参考小米互联服务 Mac 4.0.5 静态资料，`com.xiaomi.hyperConnect` 声明 `miLyraShare`、`miLyraShareTransfer`、`miShareBasic`，其中发现数据为大端八字节整数 1。出站请求发送到 `com.miui.mishare.connectivity:miLyraShareTransfer`。本机应用为 `com.xiaomi.hyperConnect`，平台 5，WLAN 128，信任等级 48，线路协商 15 秒。手机小米互传 5.5.1 已接受正文 `pkg_name` 为 `com.miui.mishare.connectivity` 的请求。
@@ -161,8 +184,8 @@ NetworkManager 选项语义参考 [1.46.2 nmcli 手册](https://www.networkmanag
    - **`AllowSwitch`（允许切换网络）**：在局域网与无损并发均不可用时，允许经显式授权临时切入手机 GO 并在传输结束后于安全前提下恢复原 Wi-Fi。
 2. **动作级切网门控与虚拟 GO 失败零 15 秒黑洞**：
    - `WifiP2pDriver::switches_primary_wifi_for(P2pAction)` 按具体动作（`HostAutonomousGo`、`JoinConcurrentGc`、`JoinLegacySwitchSta`）精确判定是否打断主 Wi-Fi，避免驱动静态布尔把虚拟 GO 失败后的物理入组误判为「免切网」。
-   - `RouteStage::PreparingLocalP2pGo` 建组失败或超时准备回退时，前置校验 `allow_client_join()`；在 `ConcurrentOnly` / `LanOnly` 等未授权切网模式下，**绝不向手机回发 `can_be_client = true`**，直接释放升级路由并按策略回退或提示，消除「诱发手机建组后干等 15 秒才拒入组」的协议黑洞。
-   - 基于 `main` 的当前实现中，类型 21 副身份保持独立未混入；小米电脑/平板在禁止切网场景下如需纯局域网无切网接收，统一引导使用已验证的 MacBook（类型 14）身份。
+   - `RouteStage::PreparingLocalP2pGo` 建组失败或超时准备回退时，先调用 `allow_client_join_for_service` 校验该业务是否允许入组。没有获准的入组动作时，不向手机回发 `can_be_client = true`，避免诱发手机建组后空等。
+   - 小米电脑可启用[类型 21 副身份](#小米电脑双身份局域网接收)。副身份固定使用 `LanOnly`，主身份的三档网络模式和单次大文件直连授权均不会改变副身份的策略。
 3. **闭环限速与入站窗口反压**：
    - `TransferRateCoordinator` 复用 `BulkStreamController` 的双桶 `min_rtt_us`、`srtt_us` 与重传信号实施低优先级退让（类 LEDBAT 策略），在主网拥塞或妙享投屏处于 `Streaming` 时自动下调文件互传带宽配额并在恢复空闲后平滑回升。
    - 出站（桌面 → 手机）由统一令牌桶同时覆盖 KCP 文件流（`EncryptedChannelStream::send_from_reader`）与 Express TCP（`outbound_express.rs`）；入站（手机 → 桌面）**严禁**写盘前简单 `sleep` 阻塞，而是通过动态收敛 KCP 接收通告窗口与 Express TCP 套接字读取节拍实施平滑反压，避免触发手机端 KCP 重传风暴。

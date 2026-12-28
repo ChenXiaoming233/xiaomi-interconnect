@@ -30,6 +30,13 @@ macro_rules! bool_setters {
     };
 }
 
+fn lan_receiver_error(error: anyhow::Error, fallback: &'static str) -> AppError {
+    match error.downcast_ref::<crate::runtime::CommandError>() {
+        Some(command) => AppError::from_code(command.code),
+        None => AppError::Internal(fallback.into()),
+    }
+}
+
 impl SettingsApi<'_> {
     pub(crate) fn snapshot(&self) -> SettingsState {
         if let Some(ipc) = self.0.ipc_client() {
@@ -112,6 +119,30 @@ impl SettingsApi<'_> {
             runtime.enrol_new_macbook(account_generation).await
         }).await.map_err(|_| AppError::Cancelled)?
             .map_err(|_| AppError::Internal("macbook_enrolment_failed".into()))
+    }
+
+    /// 用户单独确认后申请接收证书并启用。切换开关无权申请证书。
+    pub(crate) async fn enrol_lan_receiver(&self, account_generation: u64) -> AppResult<()> {
+        if let Some(ipc) = self.0.ipc_client() {
+            return ipc.call_async(settings_rpc::EnrolLanReceiver { account_generation }).await;
+        }
+        let runtime = self.0.active_runtime()?.clone();
+        crate::host::async_rt::spawn(async move {
+            let _permit = crate::host::slow_io::acquire_slow_permit(
+                crate::host::slow_io::SlowSubsystem::CloudHttp,
+            )
+            .await;
+            runtime.enrol_lan_receiver(account_generation).await
+        }).await.map_err(|_| AppError::Cancelled)?
+            .map_err(|error| lan_receiver_error(error, "lan_receiver_enrolment_failed"))
+    }
+
+    pub(crate) async fn set_lan_receiver(&self, account_generation: u64, enabled: bool) -> AppResult<()> {
+        if let Some(ipc) = self.0.ipc_client() {
+            return ipc.call_async(settings_rpc::SetLanReceiver { account_generation, enabled }).await;
+        }
+        self.0.run(move |rt| rt.set_lan_receiver(account_generation, enabled)
+            .map_err(|error| lan_receiver_error(error, "lan_receiver_update_failed"))).await
     }
 
     pub(crate) async fn device_join_code(&self) -> AppResult<DeviceJoinCode> {

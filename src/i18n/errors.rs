@@ -165,6 +165,18 @@ pub fn err_remote_file_connect_failed_default() -> &'static str {
 
 pub fn err_internal_code(code: &str) -> &'static str {
     match code {
+        "lan_receiver_enrolment_failed" => tr(
+            "未能完成局域网接收配置，请检查账号、网络和证书状态",
+            "LAN receiver setup failed. Check your account, network, and certificate.",
+        ),
+        "lan_receiver_update_failed" => tr(
+            "无法更改局域网接收，请检查当前账号和接收档案",
+            "Could not update LAN receiving. Check your account and receiver profile.",
+        ),
+        "lan_receiver_stopping" => tr(
+            "局域网接收端仍在停止，请稍后重试",
+            "The LAN receiver is still stopping. Please try again shortly.",
+        ),
         "macbook_enrolment_failed" => tr(
             "无法完成申请，请检查账号、网络和独立档案状态。已有证书不会被覆盖",
             "Enrolment failed. Check your account, network, and standalone profile. Existing certificates were not overwritten.",

@@ -13,6 +13,14 @@ pub(super) async fn handle(client: AppClient, req: SettingsRpc) -> AppResult<Rpc
                 .await?;
             Ok(RpcResponse::Unit)
         }
+        SettingsRpc::EnrolLanReceiver { account_generation } => {
+            client.settings().enrol_lan_receiver(account_generation).await?;
+            Ok(RpcResponse::Unit)
+        }
+        SettingsRpc::SetLanReceiver { account_generation, enabled } => {
+            client.settings().set_lan_receiver(account_generation, enabled).await?;
+            Ok(RpcResponse::Unit)
+        }
         SettingsRpc::DeviceJoinCode => Ok(RpcResponse::DeviceJoinCode(
             client.settings().device_join_code().await?,
         )),

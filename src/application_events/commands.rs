@@ -37,6 +37,7 @@ declare_commands! {
     Cloud => [CloudLoadSnapshot, CloudSaveSnapshot, CloudSync, CloudAuthorize, CloudSendFindCommand, CloudRefreshFindDevice,
         CloudSaveNote, CloudUpdateTodo, CloudDownloadMedia, CloudUploadMedia, CloudSimpleCommand],
     Settings => [SettingsSnapshot, SettingsDeviceJoinCode, SettingsEnrolNewMacbook, SettingsCheckJoinCode,
+        SettingsEnrolLanReceiver, SettingsSetLanReceiver,
         SettingsSetDeviceMode, SettingsSetTransferPreferences, SettingsSetWifiDirectMode,
         SettingsSetNetworkAdvanced, SettingsSetBool, SettingsSetHistoryTtl,
         SettingsSetDeviceName, SettingsSetMishareSaveDir, SettingsSetLanguage],

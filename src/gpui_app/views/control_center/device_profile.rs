@@ -26,7 +26,7 @@ fn macbook_status(state: MacBookCredentials) -> &'static str {
     }
 }
 
-pub(super) fn diagnostic_rows(state: DeviceProfileState) -> [(&'static str, String); 3] {
+pub(super) fn diagnostic_rows(state: DeviceProfileState) -> [(&'static str, String); 4] {
     let mode_label = match state.mode {
         DeviceMode::XiaomiPc => crate::i18n::tr("小米电脑", "Xiaomi PC"),
         DeviceMode::MacBook => "MacBook",
@@ -63,8 +63,12 @@ pub(super) fn diagnostic_rows(state: DeviceProfileState) -> [(&'static str, Stri
     [
         (crate::i18n::tr("当前身份", "Identity"), mode_display),
         (
-            crate::i18n::tr("独立证书", "Standalone Cert"),
+            crate::i18n::tr("MacBook 证书", "MacBook Certificate"),
             macbook_status(state.macbook_credentials).into(),
+        ),
+        (
+            crate::i18n::tr("局域网接收", "LAN Receiver"),
+            super::lan_receiver::status(state.lan_receiver).into(),
         ),
         (crate::i18n::tr("网络策略", "Network Policy"), network.into()),
     ]
@@ -313,8 +317,7 @@ impl ControlCenterModal {
         let current_mode = state.wifi_direct_mode;
         let advanced = state.network_advanced;
         let show_macbook_lan_hint =
-            matches!(state.mode, DeviceMode::XiaomiPc | DeviceMode::XiaomiPad)
-                && current_mode != WifiDirectMode::AllowSwitch;
+            state.mode == DeviceMode::XiaomiPad && current_mode != WifiDirectMode::AllowSwitch;
 
         let mode_options = [
             (
@@ -481,6 +484,9 @@ impl ControlCenterModal {
                     );
                 }),
             ))
+            .when(state.mode == DeviceMode::XiaomiPc, |card| {
+                card.child(self.lan_receiver_row(state, palette, cx))
+            })
             .when(show_macbook_lan_hint, |card| {
                 card.child(
                     div()
@@ -491,8 +497,8 @@ impl ControlCenterModal {
                         .text_size(px(FONT_CAPTION))
                         .text_color(palette.text_secondary)
                         .child(crate::i18n::tr(
-                            "提示：小米电脑 / 平板身份下手机发起互传仍会请求 P2P 直连；如需纯局域网无切网互传，建议在上方申请独立证书后切换为「MacBook」身份。",
-                            "Tip: Phone transfers to Xiaomi PC/Pad identities may still request P2P. For pure LAN transfers without switching Wi-Fi, enrol and switch to MacBook identity above.",
+                            "手机向平板身份发送文件时可能请求直连。可切换到小米电脑并开启「纯局域网接收」，或使用 MacBook 身份。",
+                            "Transfers to Xiaomi Pad may request Wi-Fi Direct. For LAN transfers, switch to Xiaomi PC and enable LAN-only receiving, or use the MacBook identity.",
                         )),
                 )
             })

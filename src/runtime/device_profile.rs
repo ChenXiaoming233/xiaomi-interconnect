@@ -34,6 +34,7 @@ impl Runtime {
         let snapshot = self.sdk_host.snapshot();
         let mode = DeviceMode::from_device_type(snapshot.local_device.device_type).unwrap_or_default();
         let identity_ready = self.sdk_host.identity_enrolled();
+        let lan_receiver = self.lan_receiver_state(snapshot.account.as_ref());
         let macbook_credentials = match snapshot.account {
             None => MacBookCredentials::SignedOut,
             Some(_) if mode == DeviceMode::MacBook && identity_ready => MacBookCredentials::Ready,
@@ -61,6 +62,7 @@ impl Runtime {
             mode,
             identity_ready,
             macbook_credentials,
+            lan_receiver,
             wifi_direct_mode,
             network_advanced,
             preferences: derive_legacy_preferences(wifi_direct_mode, network_advanced),
@@ -321,3 +323,4 @@ impl Runtime {
 #[cfg(test)]
 mod tests;
 mod enrolment;
+pub(super) mod lan_receiver;

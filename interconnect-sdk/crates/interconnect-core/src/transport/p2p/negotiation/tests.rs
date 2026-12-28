@@ -407,6 +407,23 @@ mod native_config_tests {
     };
     use prost::Message;
 
+    #[test]
+    fn group_channel_is_tag_five_and_never_encodes_mhz_or_device_type() {
+        use crate::wire::netbus_frame::WifiP2pConfig;
+        // 固定线路字节独立于本地结构声明，避免编码和解码同时写错字段仍能通过回环。
+        let raw = [0x28, 0x24, 0x30, 0x04];
+        let config = WifiP2pConfig::decode(&raw[..]).unwrap();
+        assert_eq!((config.channel, config.device_type), (36, 4));
+        assert_eq!(config.encode_to_vec(), raw);
+        assert_eq!(WifiP2pConfig::decode(&[0x28, 0x0b][..]).unwrap().channel, 11);
+        for (input, channel, band) in [
+            (0, 0, 0), (6, 6, 1), (2437, 6, 1), (2484, 14, 1),
+            (36, 36, 2), (5180, 36, 2), (5181, 0, 0), (5955, 0, 0),
+        ] {
+            assert_eq!(super::super::hosted_channel(input), (channel, band));
+        }
+    }
+
     fn phone_query() -> LogiConnServerQueryFrame {
         // 以原生解码结构构造 gc:go 查询：优先级 5、双方允许，网卡 0、链路模式 1。
         let roles = hex::decode("082010201a0c080110051801200130014001").unwrap();

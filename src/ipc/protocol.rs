@@ -826,6 +826,18 @@ define_domain_rpc! {
         } [Operation::Settings, CommandName::SettingsEnrolNewMacbook] => () {
             RpcResponse::Unit => ()
         },
+        /// 仅在用户确认申请新证书后调用，后续开关只能复用已有档案。
+        EnrolLanReceiver {
+            account_generation: u64,
+        } [Operation::Settings, CommandName::SettingsEnrolLanReceiver] => () {
+            RpcResponse::Unit => ()
+        },
+        SetLanReceiver {
+            account_generation: u64,
+            enabled: bool,
+        } [Operation::Settings, CommandName::SettingsSetLanReceiver] => () {
+            RpcResponse::Unit => ()
+        },
         CheckJoinCode {
             scope: [u8; 32],
         } [Operation::Settings, CommandName::SettingsCheckJoinCode] => bool {

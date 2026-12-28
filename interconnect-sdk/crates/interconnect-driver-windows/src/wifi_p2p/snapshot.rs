@@ -101,27 +101,10 @@ fn capture_primary_network_with_handle(handle: HANDLE) -> Option<PrimaryNetworkS
 /// 反查 Windows Wi-Fi Direct 虚拟 GO 接口的实际工作频率（MHz）。
 ///
 /// 仅返回系统明确观测到的真实频率；未查到时必须返回 `None`，严禁伪填期望频率。
-pub(super) fn hosted_virtual_go_frequency_mhz(interface_hint: &str) -> Option<u32> {
+pub(super) fn hosted_virtual_go_frequency_mhz(guid: &GUID) -> Option<u32> {
     let handle = native::open_handle().ok()?;
-    let frequency = (|| {
-        let interfaces = native::enumerate_interfaces(handle).ok()?;
-        let hint_lower = interface_hint.trim().to_ascii_lowercase();
-        let target = interfaces
-            .iter()
-            .find(|iface| {
-                !hint_lower.is_empty()
-                    && (iface.description.to_ascii_lowercase().contains(&hint_lower)
-                        || native::guid_to_string(&iface.guid) == hint_lower)
-            })
-            .or_else(|| {
-                interfaces
-                    .iter()
-                    .find(|iface| native::is_virtual_interface(&iface.description) && iface.ready)
-            })?;
-
-        native::bss_frequency_mhz(handle, &target.guid)
-            .or_else(|| query_interface_channel_frequency_mhz(handle, &target.guid))
-    })();
+    let frequency = native::bss_frequency_mhz(handle, guid)
+        .or_else(|| query_interface_channel_frequency_mhz(handle, guid));
     // SAFETY: `handle` 由本函数通过 `native::open_handle()` 打开并独占，所有查询已完成，此处仅关闭一次。
     unsafe {
         let _ = WlanCloseHandle(handle, None);
@@ -243,8 +226,8 @@ fn channel_number_to_frequency_mhz(channel: u32) -> Option<u32> {
     }
 }
 
-/// 反查持有指定 IPv4 地址的网络适配器 GUID 字符串；未匹配或转换失败返回 `None`。
-pub(super) fn interface_guid_for_ipv4(ip: Ipv4Addr) -> Option<String> {
+/// 反查持有指定 IPv4 地址的网络适配器 GUID，供工作频率和主网路由复核共用。
+pub(super) fn interface_guid_for_ipv4(ip: Ipv4Addr) -> Option<GUID> {
     let adapters = native::adapter_addresses().ok()?;
     let adapter = adapters
         .into_iter()
@@ -255,7 +238,7 @@ pub(super) fn interface_guid_for_ipv4(ip: Ipv4Addr) -> Option<String> {
     let mut guid = GUID::zeroed();
     // SAFETY: `&luid` 与 `&mut guid` 均为有效已初始化栈变量指针。
     if unsafe { ConvertInterfaceLuidToGuid(&luid, &mut guid) } == ERROR_SUCCESS {
-        Some(native::guid_to_string(&guid))
+        Some(guid)
     } else {
         None
     }

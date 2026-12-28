@@ -116,7 +116,7 @@ async fn direct_send_ipc_rejects_stale_or_implicit_consent_before_opening_files(
 #[tokio::test]
 async fn device_profile_ipc_keeps_network_consent_scoped_and_never_enrols_on_switch() {
     use crate::application_api::{
-        DeviceMode, MacBookCredentials, TransferPreferences, WifiDirectMode,
+        DeviceMode, LanReceiverState, MacBookCredentials, TransferPreferences, WifiDirectMode,
     };
     let harness = IpcTestHarness::start().await;
     let settings = harness.client.settings();
@@ -124,6 +124,16 @@ async fn device_profile_ipc_keeps_network_consent_scoped_and_never_enrols_on_swi
     assert_eq!(initial.mode, DeviceMode::XiaomiPc);
     assert_eq!(initial.wifi_direct_mode, WifiDirectMode::ConcurrentOnly);
     assert_eq!(initial.macbook_credentials, MacBookCredentials::SignedOut);
+    assert_eq!(initial.lan_receiver, LanReceiverState::SignedOut);
+    let generation = harness.client.account().generation();
+    assert_eq!(
+        settings.set_lan_receiver(generation, true).await,
+        Err(AppError::Internal("lan_receiver_update_failed".into()))
+    );
+    assert_eq!(
+        settings.enrol_lan_receiver(generation).await,
+        Err(AppError::Internal("lan_receiver_enrolment_failed".into()))
+    );
     assert!(settings.set_device_mode(DeviceMode::MacBook).await.is_err());
     assert!(settings.device_join_code().await.is_err());
     assert!(!settings.is_join_code_current([0; 32]).await.unwrap());

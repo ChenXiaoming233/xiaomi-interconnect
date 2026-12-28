@@ -486,13 +486,16 @@ mod winrt {
                 if let Some((local_addr, iface_name, mac_addr)) =
                     select_virtual_go_adapter_ipv4(&candidates, &pre_existing_ips)
                 {
-                    // 步骤 6：反查虚拟 GO 实际工作频率；未查到时必须填 0，严禁伪填期望频率。
-                    let actual_frequency_mhz =
-                        snapshot::hosted_virtual_go_frequency_mhz(&iface_name).unwrap_or(0);
+                    // 多信道并发时主网和 GO 可能不同频。只采信本次建组地址对应的接口。
+                    let virtual_guid = snapshot::interface_guid_for_ipv4(local_addr);
+                    let actual_frequency_mhz = virtual_guid
+                        .as_ref()
+                        .and_then(snapshot::hosted_virtual_go_frequency_mhz)
+                        .unwrap_or(0);
 
                     // 步骤 7：复核主 Wi-Fi 仍处于 Connected 且默认路由出口未被虚拟网卡抢占。
                     let primary_after = snapshot::snapshot_primary_network();
-                    let virtual_guid = snapshot::interface_guid_for_ipv4(local_addr);
+                    let virtual_guid = virtual_guid.as_ref().map(native::guid_to_string);
                     if let Err(primary_err) = snapshot::verify_primary_network_intact(
                         primary_before.as_ref(),
                         primary_after.as_ref(),

@@ -44,7 +44,7 @@ use crate::{
         logical_channel::{encode_connected_payload_v2, encode_protocol_miconnect_frame},
         netbus_frame::{
             decode_sync_info_embedded_frame, logi_conn_inner_frame::Frame, request_inner_frame,
-            response_ack_inner_frame, upgrade_inner_frame, AuthHandshakeFrame,
+            response_ack_inner_frame, AuthHandshakeFrame,
             LogiConnRequestFrame, LogiConnResponseAckFrame, LogiConnServerQueryFrame,
             LogiConnUpgradeFrame, WifiP2pConfig, TRANS_DATA_TYPE_LOGICAL_PAYLOAD_V2,
             TRANS_DATA_TYPE_LOGICAL_PROTOCOL,
@@ -324,7 +324,7 @@ pub(super) fn validate_inbound_request_params(
 
 /// 统一处理已解密入站 `Request`：
 /// 1. 命中同网 `52020` 快速回退策略时仅拒绝该 P2P 子路由，保留父级 MessageCenter 会话；
-/// 2. 命中本地 Autonomous GO 策略时启动非阻塞后台建组（成功后发 `Response(0)` + `ServerAvailable`，失败回落客户端模式）；
+/// 2. 本地 Autonomous GO 在后台建组，成功时由 `Response(0).upgrade` 携带 `ServerAvailable`，失败时复核客户端入组许可。
 /// 3. 命中 P2P 客户端升级策略时回发 `ServerQuery` 能力应答并转入 `Handshaking(AuthPhase::AwaitingP2pServerAvailable)`；
 /// 4. 其余按普通 WLAN 逻辑路由绑定独立 KCP 数据 Socket。
 #[allow(clippy::too_many_arguments)]
@@ -628,13 +628,15 @@ pub(super) fn poll_local_p2p_go_routes(
                         let peer_id = route
                             .peer_id
                             .context("本地 Autonomous GO 缺少对端路由 ID")?;
+                        // HyperOS 4 在进入客户端升级状态后会丢弃独立升级帧（项目 issue #4）。
+                        // 建组结果随本次加密应答发送，只有换钥后的新请求需要再次下发。
                         send_subroute_accept_response_with_upgrade(
                             auth.transport(),
                             route.local_id,
                             peer_id,
                             id,
                             &route.keys,
-                            None,
+                            Some(prepared.server_available.clone()),
                         )?;
                         let further_confirm = prep.request.further_confirm;
                         let handoff = WlanP2pServerUpgrade {
@@ -653,19 +655,11 @@ pub(super) fn poll_local_p2p_go_routes(
                             ),
                         };
                         if !further_confirm {
-                            let outer = encode_protocol_miconnect_frame(
-                                route.local_id,
-                                peer_id,
-                                id,
-                                &upgrade_inner_frame(prepared.server_available),
-                                Some(&route.keys),
-                            )?;
-                            send_packet(auth, TRANS_DATA_TYPE_LOGICAL_PROTOCOL, &outer)?;
                             tracing::info!(
                                 service = %route.service,
                                 wire_service = %route.wire_service,
                                 logi_conn_id = id,
-                                "WLAN RPC 本地 Autonomous GO 就绪，已发送 Response(0) 与独立加密 ServerAvailable"
+                                "WLAN RPC 已在加密应答中下发本地建组参数，直接交接服务端"
                             );
                             pending_p2p_server_upgrades.push(handoff);
                         } else {
@@ -673,7 +667,7 @@ pub(super) fn poll_local_p2p_go_routes(
                                 service = %route.service,
                                 wire_service = %route.wire_service,
                                 logi_conn_id = id,
-                                "WLAN RPC 本地 Autonomous GO 就绪，已发送 Response(0)，等待 ResponseAck"
+                                "WLAN RPC 已在加密应答中下发本地建组参数，等待确认"
                             );
                             route.stage = RouteStage::PreparingLocalGo(GoPhase::AwaitingAck(
                                 Box::new(AwaitingAckForLocalP2pGo {
@@ -768,22 +762,11 @@ pub(super) fn poll_local_p2p_go_routes(
             }
             RouteStage::PreparingLocalGo(GoPhase::AwaitingAck(state)) => {
                 if state.sent_at.elapsed() >= LOCAL_P2P_GO_ACK_GRACE {
-                    let peer_id = route
-                        .peer_id
-                        .context("本地 Autonomous GO 下发 ServerAvailable 缺少对端路由 ID")?;
-                    let outer = encode_protocol_miconnect_frame(
-                        route.local_id,
-                        peer_id,
-                        id,
-                        &upgrade_inner_frame(state.server_available),
-                        Some(&route.keys),
-                    )?;
-                    send_packet(auth, TRANS_DATA_TYPE_LOGICAL_PROTOCOL, &outer)?;
                     tracing::info!(
                         service = %route.service,
                         wire_service = %route.wire_service,
                         logi_conn_id = id,
-                        "WLAN RPC ResponseAck 宽限期满，已主动下发独立加密 ServerAvailable"
+                        "WLAN RPC 确认宽限期满，交接已下发参数的本地建组会话"
                     );
                     pending_p2p_server_upgrades.push(state.handoff);
                 } else {
@@ -1011,19 +994,11 @@ pub(super) fn transition_route_logical_frame(
                 encrypted && ack.status == 0,
                 "对端拒绝或未认证本地 P2P GO 升级确认"
             );
-            let outer = encode_protocol_miconnect_frame(
-                route.local_id,
-                peer_id,
-                id,
-                &upgrade_inner_frame(state.server_available),
-                Some(&route.keys),
-            )?;
-            send_packet(auth, TRANS_DATA_TYPE_LOGICAL_PROTOCOL, &outer)?;
             tracing::info!(
                 service = %route.service,
                 wire_service = %route.wire_service,
                 logi_conn_id = id,
-                "WLAN RPC 收到加密 ResponseAck，已下发独立加密 ServerAvailable 并交接本地 Autonomous GO 会话"
+                "WLAN RPC 收到加密确认，交接本地建组会话"
             );
             p2p_server_handoff = Some(state.handoff);
             keep_route = false;
@@ -1232,22 +1207,14 @@ pub(super) fn transition_route_logical_frame(
                         peer_id,
                         id,
                         &route.keys,
-                        None,
+                        Some(go_state.server_available.clone()),
                     )?;
                     if !request.further_confirm {
-                        let outer = encode_protocol_miconnect_frame(
-                            route.local_id,
-                            peer_id,
-                            id,
-                            &upgrade_inner_frame(go_state.server_available),
-                            Some(&route.keys),
-                        )?;
-                        send_packet(auth, TRANS_DATA_TYPE_LOGICAL_PROTOCOL, &outer)?;
                         tracing::info!(
                             service = %route.service,
                             wire_service = %route.wire_service,
                             logi_conn_id = id,
-                            "WLAN 入站设备认证完成，已用新密钥发送 Response(0) 与独立加密 ServerAvailable"
+                            "WLAN 入站认证完成，新密钥加密的应答已携带建组参数"
                         );
                         p2p_server_handoff = Some(go_state.handoff);
                         keep_route = false;
@@ -1310,19 +1277,11 @@ pub(super) fn transition_route_logical_frame(
                 }
                 InboundAuthTarget::AwaitingLocalGoAck(mut go_state) => {
                     go_state.handoff.keys = route.keys.clone();
-                    let outer = encode_protocol_miconnect_frame(
-                        route.local_id,
-                        peer_id,
-                        id,
-                        &upgrade_inner_frame(go_state.server_available),
-                        Some(&route.keys),
-                    )?;
-                    send_packet(auth, TRANS_DATA_TYPE_LOGICAL_PROTOCOL, &outer)?;
                     tracing::info!(
                         service = %route.service,
                         wire_service = %route.wire_service,
                         logi_conn_id = id,
-                        "WLAN 入站设备认证完成并收到新密钥 ResponseAck，已下发独立加密 ServerAvailable"
+                        "WLAN 入站认证完成，收到新密钥确认并交接本地建组会话"
                     );
                     p2p_server_handoff = Some(go_state.handoff);
                     keep_route = false;

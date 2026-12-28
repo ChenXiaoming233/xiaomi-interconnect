@@ -1124,7 +1124,18 @@ fn p2p_client_upgrade_reply(
     }
 }
 
-/// 构造 `ServerQuery` 升级帧，请求手机担当 Wi-Fi Direct GO。
+/// 驱动可以提供信道号或 MHz 中心频率。线路仅填 2.4/5 GHz 信道号，未知时不猜测频段。
+fn hosted_channel(value: u32) -> (u32, u32) {
+    match value {
+        1..=14 => (value, 1),
+        32..=177 => (value, 2),
+        2412..=2472 if (value - 2407) % 5 == 0 => ((value - 2407) / 5, 1),
+        2484 => (14, 1),
+        5160..=5885 if value % 5 == 0 => ((value - 5000) / 5, 2),
+        _ => (0, 0),
+    }
+}
+
 impl P2pPolicy {
     /// 为已建立本地 Autonomous GO 的场景构造 `ServerAvailable` 升级帧（`frame_type = 1`）。
     ///
@@ -1167,15 +1178,7 @@ impl P2pPolicy {
             });
         let ip_addr = hosted.local_addr.to_string();
         let port = u32::from(kcp_port);
-        let band_type = if hosted.channel_or_freq >= 5000
-            || (32..=177).contains(&hosted.channel_or_freq)
-        {
-            2
-        } else if hosted.channel_or_freq >= 2400 || (1..=14).contains(&hosted.channel_or_freq) {
-            1
-        } else {
-            0
-        };
+        let (channel, band_type) = hosted_channel(hosted.channel_or_freq);
         LogiConnUpgradeFrame {
             frame_type: 1,
             server_available: Some(LogiConnServerAvailableFrame {
@@ -1191,7 +1194,7 @@ impl P2pPolicy {
                         auth_type: 2,
                         band_type,
                         device_type: local_device_type,
-                        channel: hosted.channel_or_freq,
+                        channel,
                         wifi_capabilities: Some(WifiCapabilites {
                             value: self.wifi_capabilities(Some(false)),
                         }),

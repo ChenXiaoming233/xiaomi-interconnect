@@ -205,6 +205,7 @@ impl Runtime {
             self.engine.request_stop();
             // 先取出旧代次并显式触发 shutdown()，避免后台线程持有的 Arc 延后取消信号。
             self.transport.take_generation();
+            self.stop_lan_receiver();
             if let Some(service) = slot.take() {
                 service.stop.request_stop();
                 let _ = service.handle.join();
@@ -250,6 +251,8 @@ impl Runtime {
         let stop = generation.stop.clone();
         let sdk_generation = generation.sdk_generation;
         let Some(routes) = self.engine.routing_handle() else {
+            stop.request_stop();
+            self.stop_lan_receiver();
             self.close_service_events(&events, local_events);
             return;
         };
@@ -261,6 +264,7 @@ impl Runtime {
         crate::services::notify_trans::session_activity::register(&mut route_activities, self.plugin_host.notify_trans.clone());
         let mut activities = super::native_activity::NativeActivities::new(route_activities, routes.clone());
         let mut attempts = RecentAttempts::default();
+        let mut receiver_attempts = reconnect::ReceiverAttempts::default();
         let mut pending_plans = HashMap::<String, Instant>::new();
         let mut observed_metadata = Vec::new();
         let mut next_cached_connection = Instant::now();
@@ -319,6 +323,7 @@ impl Runtime {
             if Instant::now() >= next_cached_connection {
                 next_cached_connection = Instant::now() + Duration::from_secs(5);
                 self.auto_connect_cached_sdk_peers(&snapshot, &mut attempts);
+                self.connect_lan_receiver(&mut receiver_attempts);
             }
             for command in commands.take_commands() {
                 if stop.is_stopped() {
@@ -368,6 +373,7 @@ impl Runtime {
             self.plugin_host.flush_outbound();
         }
         stop.request_stop();
+        self.stop_lan_receiver();
         self.close_service_events(&events, local_events);
         self.service_changed();
     }
@@ -772,6 +778,7 @@ impl Runtime {
         for candidate in &snapshot.peers {
             if !candidate.supports_automatic_session()
                 || !candidate.matches_account_hash(account.account_hash)
+                || self.lan_receiver.is_local(&candidate.device_id)
                 || candidate
                     .device_id
                     .eq_ignore_ascii_case(&host.local_device.local_ble_short_id.to_string())

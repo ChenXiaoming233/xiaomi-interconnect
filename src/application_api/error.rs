@@ -39,6 +39,8 @@ pub(crate) enum AppError {
     FileAlreadyExists,
     /// 前置条件未满足（如未申请 MacBook 独立证书或身份档案状态异常）。
     PreconditionFailed(String),
+    /// 云内容的授权已失效或被拒绝，界面必须撤下该授权下的内容。
+    CloudAuthorizationRequired(String),
     /// 远程文件通道连接失败，保留面向用户的中文失败原因。
     RemoteFileConnectFailed(String),
     Internal(String),
@@ -230,10 +232,19 @@ impl std::fmt::Display for AppError {
                     "当前设备身份前置条件未满足，请检查账号登录状态与证书档案" => {
                         errors::err_identity_precondition_failed()
                     }
+                    "暂不支持编辑带子笔记的加密记录，原件未修改" => crate::i18n::tr(
+                        "暂不支持编辑带子笔记的加密记录，原件未修改",
+                        "Encrypted notes with subnotes cannot be edited yet. The original is unchanged.",
+                    ),
+                    "暂不支持改写复合加密待办的正文，仍可切换完成状态" => crate::i18n::tr(
+                        "暂不支持改写复合加密待办的正文，仍可切换完成状态",
+                        "You can change the completion status of this encrypted task, but cannot edit its text.",
+                    ),
                     other => other,
                 };
                 f.write_str(localized)
             }
+            Self::CloudAuthorizationRequired(message) => f.write_str(message),
             Self::RemoteFileConnectFailed(message) => {
                 let localized = if message == "无法连接手机远程文件服务，请确认设备在同一局域网后重试" {
                     errors::err_remote_file_connect_failed_default().to_owned()

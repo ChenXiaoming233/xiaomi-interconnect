@@ -81,7 +81,7 @@ pub(crate) use crate::host::updater::{
     PROJECT_REPO_DISPLAY, PROJECT_REPO_URL,
 };
 pub(crate) use crate::services::deviceprofile::cloud::CloudPeerOptions;
-pub(crate) use self::cloud::{CloudSession, FindCommand};
+pub(crate) use self::cloud::{CloudAuthorization, CloudSession, FindCommand};
 pub(crate) use self::error::{AppError, AppResult};
 #[allow(unused_imports)]
 pub(crate) use self::error::LoginError;
@@ -92,5 +92,6 @@ pub(crate) use self::state::{HistoryQuery, HistoryRead, HISTORY_PAGE_SIZE};
 #[cfg(test)]
 pub(crate) use crate::services::micloud::CloudTransferTaskView;
 pub(crate) use crate::services::micloud::{
-    CloudFindDeviceView, CloudMediaView, CloudNoteView, CloudSnapshot, CloudTodoView,
+    CloudContentScope, CloudFindDeviceView, CloudMediaView, CloudNoteView, CloudSnapshot,
+    CloudTodoView,
 };

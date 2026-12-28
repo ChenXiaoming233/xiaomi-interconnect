@@ -8,6 +8,7 @@ use crate::continuity::identity::bootstrap::BootstrapStage;
 use crate::continuity::identity::bootstrap_epoch::BootstrapEpoch;
 use crate::continuity::sdk::{host_adapter::HostAdapter, identity_provider::IdentityProvider};
 use crate::runtime::sync_state::XIAOMI_ACCOUNT_SID;
+use crate::services::micloud::CloudContentAccess;
 use anyhow::Context;
 use crate::host::lock_policy::lock_required;
 use crate::host::device_profile::DeviceMode;
@@ -28,6 +29,8 @@ pub(super) struct AccountState {
     pub(super) credential_update: Mutex<()>,
     pub(super) bootstrap_epoch: Arc<BootstrapEpoch>,
     pub(super) session_generation: AtomicU64,
+    /// 同一账号代次共享云内容授权和普通写入限制，换号后旧请求只能影响旧实例。
+    cloud_content: Mutex<(u64, Arc<CloudContentAccess>)>,
     /// 单调递增的云快照写入会话代次，按连接/客户端分配，防止 UI 重启后序号回绕被旧记录拒写。
     pub(super) next_cloud_writer_epoch: AtomicU64,
     /// 记录最近一次已落盘云快照的 `(user_id, account_generation, (writer_epoch, write_seq))`。
@@ -59,6 +62,7 @@ impl AccountState {
             credential_update: Default::default(),
             bootstrap_epoch: Default::default(),
             session_generation: Default::default(),
+            cloud_content: Default::default(),
             next_cloud_writer_epoch: AtomicU64::new(1),
             committed_cloud_write: Mutex::new(None),
         }
@@ -87,20 +91,40 @@ pub(super) fn credentials_match(left: &ServiceToken, right: &ServiceToken) -> bo
 impl Runtime {
     /// 账号级云服务共用凭据和缓存写入门禁，身份切换不重建小米账号。
     pub(crate) fn cloud_client_for_generation(
-        self: &Arc<Self>, uid: &str, generation: u64,
+        self: &Arc<Self>,
+        uid: &str,
+        generation: u64,
     ) -> Option<crate::services::micloud::MiCloudAccountClient> {
+        let mut content = lock_required(&self.account.cloud_content, "云内容写入限制").ok()?;
         let credential = self.current_credential()?;
-        if self.is_closed() || credential.user_id != uid || self.account_session_generation() != generation {
+        if self.is_closed()
+            || credential.user_id != uid
+            || self.account_session_generation() != generation
+        {
             return None;
         }
-        let pass_token = credential.pass_token.filter(|token| !token.trim().is_empty())?;
+        if content.0 != generation {
+            *content = (generation, Default::default());
+        }
+        let pass_token = credential
+            .pass_token
+            .filter(|token| !token.trim().is_empty())?;
         let owner = Arc::downgrade(self);
         let uid = uid.to_owned();
-        Some(crate::services::micloud::MiCloudAccountClient::new(
-            credential.user_id, pass_token, credential.c_user_id, self.config.data_dir.clone(),
-        ).with_cache_gate(Arc::new(move |write| {
-            owner.upgrade().is_some_and(|rt| rt.with_account_cache_write_for_generation(&uid, generation, write))
-        })))
+        let client = crate::services::micloud::MiCloudAccountClient::new(
+            credential.user_id,
+            pass_token,
+            credential.c_user_id,
+            self.config.data_dir.clone(),
+        );
+        Some(client.with_account_session(
+            content.1.clone(),
+            Arc::new(move |write| {
+                owner.upgrade().is_some_and(|rt| {
+                    rt.with_account_cache_write_for_generation(&uid, generation, write)
+                })
+            }),
+        ))
     }
 
     pub(crate) fn persist_refreshed_credential(
@@ -499,16 +523,29 @@ impl Runtime {
     ) -> bool {
         let mut wrote = false;
         self.with_account_cache_write_for_generation(user_id, generation, || {
-            let mut committed = self
-                .account
-                .committed_cloud_write
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Ok(mut committed) =
+                lock_required(&self.account.committed_cloud_write, "云快照提交序号")
+            else {
+                return;
+            };
             let candidate = (writer_epoch, write_seq);
             if let Some((last_uid, last_gen, last_order)) = committed.as_ref() {
                 if last_uid == user_id && *last_gen == generation && candidate <= *last_order {
                     return;
                 }
+            }
+            let Ok(content) = lock_required(&self.account.cloud_content, "云内容写入限制") else {
+                return;
+            };
+            if content.0 == generation && content.1.protected() {
+                *committed = Some((user_id.to_owned(), generation, candidate));
+                crate::services::micloud::clear_cached_cloud_snapshot(&self.config.data_dir, user_id);
+                wrote = true;
+                return;
+            }
+            // 普通快照的状态未知时只跳过本次落盘，不能消耗后续本地写入的序号。
+            if crate::services::micloud::skip_unconfirmed_cache_write(snapshot) {
+                return;
             }
             *committed = Some((user_id.to_owned(), generation, candidate));
             crate::services::micloud::save_cached_cloud_snapshot(&self.config.data_dir, snapshot);
@@ -529,6 +566,7 @@ impl Runtime {
     }
 
     fn clear_account_session(&self, user_id: &str) {
+        *self.account.cloud_content.lock().unwrap_or_else(|p| p.into_inner()) = Default::default();
         self.replace_plugin_identity();
         let root = super::device_profile::identity_root(&self.config.data_dir, self.device_mode(), user_id);
         crate::services::notify_trans::mipush_cloud::clear_account_session(&self.plugin_host.notify_trans.cloud, &root);
@@ -607,6 +645,63 @@ mod tests {
             pass_token: Some(format!("pass-{suffix}")),
             user_name: Some(user_id.into()),
         }
+    }
+
+    #[test]
+    fn cloud_content_restrictions_are_shared_only_within_one_account_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = Runtime::open_for_test(dir.path()).unwrap();
+        let uid = "fixture-cloud-user";
+        runtime
+            .install_credential(fixture_token(uid, "a"), false)
+            .unwrap();
+        let first = runtime.account_session_generation();
+        let access = |generation| {
+            runtime
+                .cloud_client_for_generation(uid, generation)
+                .unwrap();
+            runtime.account.cloud_content.lock().unwrap().1.clone()
+        };
+        let old = access(first);
+        assert!(Arc::ptr_eq(&old, &access(first)));
+        runtime.logout();
+        runtime
+            .install_credential(fixture_token(uid, "b"), false)
+            .unwrap();
+        let current = access(runtime.account_session_generation());
+        assert!(!Arc::ptr_eq(&old, &current));
+        assert!(runtime.cloud_client_for_generation(uid, first).is_none());
+        runtime.shutdown_daemon_runtime();
+    }
+
+    #[test]
+    fn unconfirmed_snapshot_does_not_consume_a_newer_local_write_sequence() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = Runtime::open_for_test(dir.path()).unwrap();
+        let uid = "example-write-order-user";
+        runtime
+            .install_credential(fixture_token(uid, "order"), false)
+            .unwrap();
+        let generation = runtime.account_session_generation();
+
+        let mut original = crate::services::micloud::CloudSnapshot {
+            user_id: uid.into(),
+            ..Default::default()
+        };
+        original.transfers.push(Default::default());
+        assert!(runtime.commit_cloud_snapshot(uid, generation, 1, 1, &original));
+
+        let mut unconfirmed = original.clone();
+        unconfirmed.sync_errors.content_unconfirmed = true;
+        assert!(!runtime.commit_cloud_snapshot(uid, generation, 1, 3, &unconfirmed));
+
+        let mut cleared = unconfirmed;
+        cleared.sync_errors.content_unconfirmed = false;
+        cleared.transfers.clear();
+        assert!(runtime.commit_cloud_snapshot(uid, generation, 1, 2, &cleared));
+        let disk = crate::services::micloud::load_cached_cloud_snapshot(dir.path(), uid).unwrap();
+        assert!(disk.transfers.is_empty());
+        runtime.shutdown_daemon_runtime();
     }
 
     #[test]

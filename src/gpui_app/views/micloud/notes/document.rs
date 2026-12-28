@@ -23,7 +23,7 @@ impl CloudNotesView {
         palette: ThemePalette,
         cx: &Context<Self>,
     ) -> Div {
-        if self.selected_note_id.is_none() {
+        if !self.editor_available(cx) || self.selected_note_id.is_none() {
             return self.empty_document(palette, cx);
         }
 
@@ -34,6 +34,8 @@ impl CloudNotesView {
             Some(tr("只读", "Read-only"))
         } else if self.note_saving {
             Some(tr("保存中…", "Saving…"))
+        } else if self.recovered_copy {
+            Some(tr("草稿已恢复，保存为新笔记", "Draft restored. Save as a new note."))
         } else if self.is_dirty(cx) {
             Some(tr("未保存", "Unsaved"))
         } else if note.is_some() && self.note_editor_base.is_none() {
@@ -104,7 +106,8 @@ impl CloudNotesView {
     }
 
     fn empty_document(&self, palette: ThemePalette, cx: &Context<Self>) -> Div {
-        let can_create = !self.note_trash_mode && !self.cloud_syncing(cx);
+        let locked = !self.editor_available(cx);
+        let can_create = !locked && !self.note_trash_mode && !self.cloud_syncing(cx);
         div().justify_center().items_center().pb_10().child(
             div()
                 .id("note-empty")
@@ -128,7 +131,11 @@ impl CloudNotesView {
                         palette.text_muted
                     },
                 ))
-                .child(if can_create {
+                .child(if locked && self.has_suspended_draft() {
+                    tr("笔记已锁定，草稿暂存在内存中", "Notes locked. Your draft is kept in memory.")
+                } else if locked {
+                    tr("笔记已锁定", "Notes locked")
+                } else if can_create {
                     tr("新建笔记", "New Note")
                 } else {
                     tr("未选择笔记", "No Note Selected")

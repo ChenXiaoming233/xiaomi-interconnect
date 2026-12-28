@@ -8,8 +8,9 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::application_api::{
-    AccountState, AppResult, ClipboardItemView, ClipboardState, CloudFindDeviceView,
-    CloudMediaView, CloudNoteView, CloudPeerOptions, CloudSnapshot, CloudTodoView, DeviceMode,
+    AccountState, AppResult, ClipboardItemView, ClipboardState, CloudContentScope,
+    CloudFindDeviceView, CloudMediaView, CloudNoteView, CloudPeerOptions, CloudSnapshot,
+    CloudTodoView, DeviceMode,
     DeviceState, FindCommand, HistoryRead, HotspotState, LoginAction, LoginOutcome,
     MiShareTransferView, MirrorNavigation, MirrorSnapshot, NetworkAdvancedSettings,
     NotificationState, QrImageFormat, QrWaitOutcome, RelayState, RemoteDeviceFileState,
@@ -118,6 +119,7 @@ pub(crate) enum CloudSimpleOp {
     PurgeMedia { id: String, tag: String },
     GetNoteDetail { id: String },
     GetNoteImage { id: String },
+    GetMediaThumbnail { id: String },
     UploadNoteImage { data: String },
     DeleteNoteOrFolder { id: String, tag: String },
     CreateNoteFolder { name: String },
@@ -338,6 +340,11 @@ pub(crate) enum RpcRequest {
         write_seq: u64,
         snapshot: CloudSnapshot,
     },
+    CloudAuthorize {
+        uid: String,
+        generation: u64,
+        action: crate::application_api::CloudAuthorization,
+    },
     CloudSync {
         uid: String,
         generation: u64,
@@ -355,6 +362,7 @@ pub(crate) enum RpcRequest {
         device: CloudFindDeviceView,
     },
     CloudSaveNote {
+        scope: CloudContentScope,
         uid: String,
         generation: u64,
         existing: Option<CloudNoteView>,
@@ -363,6 +371,7 @@ pub(crate) enum RpcRequest {
         folder_id: String,
     },
     CloudUpdateTodo {
+        scope: CloudContentScope,
         uid: String,
         generation: u64,
         item: CloudTodoView,
@@ -370,18 +379,21 @@ pub(crate) enum RpcRequest {
         done: bool,
     },
     CloudDownloadMedia {
+        scope: CloudContentScope,
         uid: String,
         generation: u64,
         media: CloudMediaView,
         dir: PathBuf,
     },
     CloudUploadMedia {
+        scope: CloudContentScope,
         uid: String,
         generation: u64,
         paths: Vec<PathBuf>,
         album_id: String,
     },
     CloudSimpleCommand {
+        scope: CloudContentScope,
         uid: String,
         generation: u64,
         op: CloudSimpleOp,
@@ -528,6 +540,7 @@ pub(crate) enum RpcResponse {
     RingState(RingState),
     HotspotState(HotspotState),
     CloudSnapshotOpt(Option<CloudSnapshot>),
+    CloudAuthorized(Vec<String>),
     CloudSnapshot(CloudSnapshot),
     CloudFindDevice(CloudFindDeviceView),
     CloudNote(CloudNoteView),

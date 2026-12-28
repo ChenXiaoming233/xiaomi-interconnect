@@ -52,7 +52,7 @@ impl CloudTodosView {
         cx.spawn(async move |this, cx| {
             let res = client.update_todo(existing, new_title, is_finish).await;
             let _ = this.update(cx, |this, cx| {
-                if !session.is_current() {
+                if !this.accept_cloud_result(&session, &res, cx) {
                     return;
                 }
                 match res {
@@ -96,7 +96,7 @@ impl CloudTodosView {
         cx.spawn(async move |this, cx| {
             let res = client.create_todo(title).await;
             let _ = this.update(cx, |this, cx| {
-                if !session.is_current() {
+                if !this.accept_cloud_result(&session, &res, cx) {
                     return;
                 }
                 match res {
@@ -134,7 +134,7 @@ impl CloudTodosView {
         cx.spawn(async move |this, cx| {
             let res = client.update_todo(item, title, next_finish).await;
             let _ = this.update(cx, |this, cx| {
-                if !session.is_current() {
+                if !this.accept_cloud_result(&session, &res, cx) {
                     return;
                 }
                 match res {
@@ -178,7 +178,7 @@ impl CloudTodosView {
         cx.spawn(async move |this, cx| {
             let res = client.delete_todo(sid_clone, e_tag).await;
             let _ = this.update(cx, |this, cx| {
-                if !session.is_current() {
+                if !this.accept_cloud_result(&session, &res, cx) {
                     return;
                 }
                 match res {

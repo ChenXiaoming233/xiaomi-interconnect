@@ -8,6 +8,7 @@ use gpui::{
 };
 
 use super::{display_album_name, render_cloud_error_banner};
+use crate::application_api::CloudContentScope;
 use crate::gpui_app::components::{
     render_popover_menu_row, reset_scroll, ui_button, ui_icon_button, ui_scope_button, ButtonSize,
     ButtonVariant,
@@ -26,6 +27,7 @@ mod index;
 mod lightbox;
 #[cfg(test)]
 mod tests;
+mod thumbnails;
 mod transfers;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,11 +44,15 @@ pub(crate) struct CloudGalleryView {
     services: ViewServices,
     confirm: ConfirmGuard,
     account_generation: u64,
+    content_scope: CloudContentScope,
+    thumbnails: std::cell::RefCell<thumbnails::Thumbnails>,
     focus_handle: FocusHandle,
     selected_album_id: Option<String>,
     album_create_open: bool,
     album_new_input: Entity<TextInput>,
     gallery_busy_id: Option<String>,
+    /// 区分文件选择器和上传回调，旧任务不得清掉新账号或新授权下的上传提示。
+    upload_generation: u64,
     gallery_subtab: CloudGalleryTab,
     lightbox_media_id: Option<String>,
     lightbox_info_open: bool,
@@ -72,10 +78,14 @@ impl CloudGalleryView {
         })
         .detach();
         let account_generation = services.cloud.read(cx).account_generation();
+        let content_scope = services.cloud_snapshot(cx).content_scope();
         cx.observe(&services.cloud, |this, cloud, cx| {
             let generation = cloud.read(cx).account_generation();
-            if this.account_generation != generation {
+            let scope = cloud.read(cx).snapshot().content_scope();
+            if this.account_generation != generation || this.content_scope != scope {
                 this.account_generation = generation;
+                this.content_scope = scope;
+                this.thumbnails = Default::default();
                 this.index = Default::default();
                 this.timeline.top();
                 reset_scroll("gal-albums-wall-scroll");
@@ -84,6 +94,7 @@ impl CloudGalleryView {
                 this.lightbox_media_id = None;
                 this.lightbox_info_open = false;
                 this.gallery_busy_id = None;
+                this.upload_generation = this.upload_generation.wrapping_add(1);
                 this.gallery_scope_menu_open = false;
                 this.album_create_open = false;
                 this.confirm.clear();
@@ -97,11 +108,14 @@ impl CloudGalleryView {
             services,
             confirm: Default::default(),
             account_generation,
+            content_scope,
+            thumbnails: Default::default(),
             focus_handle: cx.focus_handle(),
             selected_album_id: None,
             album_create_open: false,
             album_new_input,
             gallery_busy_id: None,
+            upload_generation: 0,
             gallery_subtab: CloudGalleryTab::Photos,
             lightbox_media_id: None,
             lightbox_info_open: false,
@@ -216,6 +230,7 @@ impl CloudGalleryView {
         let layout = PageLayout::new(window_width);
         let subtab = self.gallery_subtab;
         let snapshot = self.cloud_snapshot(cx);
+        let can_upload = self.can_upload(cx);
         self.refresh_index(&snapshot);
         let active_album_name = self.index.album_name.clone();
 
@@ -333,11 +348,12 @@ impl CloudGalleryView {
                                     ButtonSize::Sm,
                                     palette,
                                 )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
+                                .when(!can_upload, |button| button.opacity(0.4).cursor_default())
+                                .when(can_upload, |button| {
+                                    button.on_click(cx.listener(|this, _, _, cx| {
                                         this.prompt_and_upload_cloud_media(cx);
-                                    },
-                                )),
+                                    }))
+                                }),
                             )
                             .child(PageLayout::trailing_icon(
                                 ui_icon_button(

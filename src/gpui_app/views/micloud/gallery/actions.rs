@@ -30,7 +30,7 @@ impl CloudGalleryView {
         cx.spawn(async move |this, cx| {
             let res = client.create_album(name).await;
             let _ = this.update(cx, |this, cx| {
-                if !session.is_current() {
+                if !this.accept_cloud_result(&session, &res, cx) {
                     return;
                 }
                 match res {
@@ -72,7 +72,7 @@ impl CloudGalleryView {
         cx.spawn(async move |this, cx| {
             let res = client.delete_album(aid_clone, tag).await;
             let _ = this.update(cx, |this, cx| {
-                if !session.is_current() {
+                if !this.accept_cloud_result(&session, &res, cx) {
                     return;
                 }
                 match res {
@@ -115,7 +115,7 @@ impl CloudGalleryView {
         cx.spawn(async move |this, cx| {
             let res = client.download_media(media, save_dir).await;
             let _ = this.update(cx, |this, cx| {
-                if !session.is_current() {
+                if !this.accept_cloud_result(&session, &res, cx) {
                     return;
                 }
                 this.gallery_busy_id = None;
@@ -168,7 +168,7 @@ impl CloudGalleryView {
         cx.spawn(async move |this, cx| {
             let res = client.delete_media(fid_clone, tag).await;
             let _ = this.update(cx, |this, cx| {
-                if !session.is_current() {
+                if !this.accept_cloud_result(&session, &res, cx) {
                     return;
                 }
                 match res {
@@ -228,7 +228,7 @@ impl CloudGalleryView {
         cx.spawn(async move |this, cx| {
             let res = client.recover_media(fid_clone, tag).await;
             let _ = this.update(cx, |this, cx| {
-                if !session.is_current() {
+                if !this.accept_cloud_result(&session, &res, cx) {
                     return;
                 }
                 match res {
@@ -275,7 +275,7 @@ impl CloudGalleryView {
         cx.spawn(async move |this, cx| {
             let res = client.purge_media(fid_clone, tag).await;
             let _ = this.update(cx, |this, cx| {
-                if !session.is_current() {
+                if !this.accept_cloud_result(&session, &res, cx) {
                     return;
                 }
                 match res {
@@ -305,7 +305,18 @@ impl CloudGalleryView {
         .detach();
     }
 
+    pub(super) fn can_upload(&self, cx: &Context<Self>) -> bool {
+        self.content_scope != super::CloudContentScope::Locked
+            && self.cloud_snapshot(cx).content_scope() == self.content_scope
+            && self.busy_message(cx).is_none()
+    }
+
     pub(crate) fn prompt_and_upload_cloud_media(&mut self, cx: &mut Context<Self>) {
+        if !self.can_upload(cx) {
+            return;
+        }
+        self.upload_generation = self.upload_generation.wrapping_add(1);
+        let generation = self.upload_generation;
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -329,7 +340,10 @@ impl CloudGalleryView {
             if !session.is_current() {
                 return;
             }
-            let _ = this.update(cx, |this, cx| {
+            let started = this.update(cx, |this, cx| {
+                if generation != this.upload_generation || !this.can_upload(cx) {
+                    return false;
+                }
                 this.set_busy_message(
                     Some(match current_locale() {
                         Locale::ZhCn => format!(
@@ -344,13 +358,21 @@ impl CloudGalleryView {
                     cx,
                 );
                 cx.notify();
+                true
             });
+            if !matches!(started, Ok(true)) {
+                return;
+            }
             let res = client.upload_media(paths, group_id).await;
             let _ = this.update(cx, |this, cx| {
-                if !session.is_current() {
+                if generation != this.upload_generation {
                     return;
                 }
                 this.set_busy_message(None, cx);
+                cx.notify();
+                if !this.accept_cloud_result(&session, &res, cx) {
+                    return;
+                }
                 match res {
                     Ok((tasks, albums, medias)) => {
                         let count = tasks.len();

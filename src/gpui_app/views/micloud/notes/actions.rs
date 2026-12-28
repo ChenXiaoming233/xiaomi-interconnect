@@ -59,6 +59,9 @@ impl CloudNotesView {
 
     /// 在笔记页内部切换条目或目录前，若有真实未保存修改则先触发保存并保留当前编辑区直到云端确认。
     pub(crate) fn flush_dirty_note_if_needed(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.editor_available(cx) {
+            return false;
+        }
         if self.note_saving {
             self.show_toast(
                 tr("正在保存当前笔记，请稍候…", "Saving current note, please wait…"),
@@ -67,6 +70,13 @@ impl CloudNotesView {
             return false;
         }
         if self.is_dirty(cx) {
+            if self.recovered_copy {
+                self.show_toast(
+                    tr("云端版本已变化，请先将草稿另存为新笔记", "The cloud version changed. Save your draft as a new note first."),
+                    cx,
+                );
+                return false;
+            }
             self.save_current_cloud_note(cx);
             return false;
         }
@@ -79,6 +89,7 @@ impl CloudNotesView {
         }
         self.note_load_generation = self.note_load_generation.wrapping_add(1);
         let generation = self.note_load_generation;
+        self.recovered_copy = false;
         self.note_editor_base = None;
         self.confirm.clear();
         reset_scroll("official-note-doc-scroll");
@@ -123,7 +134,10 @@ impl CloudNotesView {
         cx.spawn(async move |this, cx| {
             let result = client.get_note_detail(id).await;
             let _ = this.update(cx, |this, cx| {
-                if !session.is_current() || this.note_load_generation != generation {
+                if !this.accept_cloud_result(&session, &result, cx)
+                    || !this.editor_available(cx)
+                    || this.note_load_generation != generation
+                {
                     return;
                 }
                 if let Some((subject, body)) = draft {
@@ -177,7 +191,7 @@ impl CloudNotesView {
 
     /// 发生冲突时允许用户明确放弃草稿并拉取新版本；拉取失败仍保留原编辑内容。
     pub(crate) fn reload_current_cloud_note(&mut self, cx: &mut Context<Self>) {
-        if self.note_saving || self.note_trash_mode {
+        if !self.editor_available(cx) || self.note_saving || self.note_trash_mode {
             return;
         }
         let Some(id) = self.selected_note_id.clone().filter(|id| id != "__new__") else {
@@ -195,8 +209,7 @@ impl CloudNotesView {
     }
 
     pub(crate) fn save_current_cloud_note(&mut self, cx: &mut Context<Self>) {
-        // 账号切换可能先于页面的 Store 观察回调，旧账号草稿不能提交给新账号。
-        if self.account_generation != self.runtime.read(cx).account_generation() {
+        if !self.editor_available(cx) {
             return;
         }
         if self.note_saving || self.note_trash_mode || self.selected_note_id.is_none() {
@@ -247,6 +260,7 @@ impl CloudNotesView {
             .unwrap_or_else(|| "0".to_owned());
         self.note_saving = true;
         self.note_load_generation = self.note_load_generation.wrapping_add(1);
+        let generation = self.note_load_generation;
         cx.notify();
         let session = client.clone();
         let submitted_subject = final_subject.clone();
@@ -274,7 +288,10 @@ impl CloudNotesView {
             }
             .await;
             let _ = this.update(cx, |this, cx| {
-                if !session.is_current() {
+                if !this.accept_cloud_result(&session, &res, cx)
+                    || !this.editor_available(cx)
+                    || this.note_load_generation != generation
+                {
                     return;
                 }
                 this.note_body_input.update(cx, |input, _| {
@@ -285,6 +302,7 @@ impl CloudNotesView {
                 this.note_saving = false;
                 match res {
                     Ok(saved) => {
+                        this.recovered_copy = false;
                         let sid = saved.sync_id.clone();
                         this.note_editor_base = Some(saved.clone());
                         let edited_during_save = this.note_title_input.read(cx).text().trim()
@@ -351,7 +369,7 @@ impl CloudNotesView {
         cx.spawn(async move |this, cx| {
             let res = client.delete_note_or_folder(sid_clone, sync_tag).await;
             let _ = this.update(cx, |this, cx| {
-                if !session.is_current() {
+                if !this.accept_cloud_result(&session, &res, cx) {
                     return;
                 }
                 match res {
@@ -410,7 +428,7 @@ impl CloudNotesView {
         cx.spawn(async move |this, cx| {
             let res = client.create_note_folder(name).await;
             let _ = this.update(cx, |this, cx| {
-                if !session.is_current() {
+                if !this.accept_cloud_result(&session, &res, cx) {
                     return;
                 }
                 match res {
@@ -451,7 +469,7 @@ impl CloudNotesView {
         cx.spawn(async move |this, cx| {
             let res = client.delete_note_or_folder(sid_clone, sync_tag).await;
             let _ = this.update(cx, |this, cx| {
-                if !session.is_current() {
+                if !this.accept_cloud_result(&session, &res, cx) {
                     return;
                 }
                 match res {
@@ -488,7 +506,7 @@ impl CloudNotesView {
         cx.spawn(async move |this, cx| {
             let res = client.restore_note(sid_clone).await;
             let _ = this.update(cx, |this, cx| {
-                if !session.is_current() {
+                if !this.accept_cloud_result(&session, &res, cx) {
                     return;
                 }
                 match res {
@@ -543,7 +561,7 @@ impl CloudNotesView {
         cx.spawn(async move |this, cx| {
             let res = client.purge_note_or_folder(sid_clone, sync_tag).await;
             let _ = this.update(cx, |this, cx| {
-                if !session.is_current() {
+                if !this.accept_cloud_result(&session, &res, cx) {
                     return;
                 }
                 match res {

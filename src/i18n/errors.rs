@@ -208,9 +208,18 @@ pub fn err_internal_code(code: &str) -> &'static str {
     }
 }
 
+/// 快照与手动连接错误共用同一条固定提示，显示时再按界面语言翻译。
+pub(crate) const REMOTE_FILE_UNREGISTERED: &str =
+    "手机未注册跨设备文件服务（15021）。请检查「跨设备文件」设置或改用小米互传";
+
 /// 将已知远程文件错误提示按当前语言映射；未命中已知模板时原样返回。
 pub fn localize_remote_file_hint(raw: &str) -> String {
     match raw {
+        REMOTE_FILE_UNREGISTERED => tr(
+            REMOTE_FILE_UNREGISTERED,
+            "The phone hasn't registered its file service (15021). Check Cross-device files or use Mi Share.",
+        )
+        .to_owned(),
         "尚未与手机建立局域网连接，请确认两台设备在同一网络" => tr(
             "尚未与手机建立局域网连接，请确认两台设备在同一网络",
             "No LAN connection to phone. Ensure both devices are on the same network.",

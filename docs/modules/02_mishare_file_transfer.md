@@ -130,13 +130,46 @@ graph TD
 
 逆向 `com.miui.mishare.connectivity`（`p114u1/X.java`、`J1/q.java`、`J1/M.java`）与 `libmicontinuity.so`（`ServerClientSelectorP2P`）确认：手机侧对不同逻辑服务和不同对端 `device_type` 的通道升级策略存在本质差异：
 
-1. **电脑模式互传（`device_type = 4`，`pcmanager:miLyraShareTransfer`）强制要求 P2P 能力**：
+#### 介质、资源策略与设备身份
+
+这里的资源策略和已发出的介质请求是两层字段，不能互换。
+
+| 字段或枚举 | 取值 | 含义 |
+| --- | ---: | --- |
+| `connectMediumType` | `2` | BLE |
+| `connectMediumType` | `32` | Wi-Fi Direct（P2P） |
+| `connectMediumType` | `128` | 现有 WLAN |
+| `LinkChoice` | `P2P_PREFER` | 优先 P2P，资源不可用时允许通用裁决回到 WLAN |
+| `LinkChoice` | `P2P_ONLY` | 只申请 P2P，不能把成功应答当作 WLAN |
+
+手机互传 5.5.1 的电脑相关身份还分为三类。类型 4 是小米电脑，目标包名为 `pcmanager`，电脑模式互传固定先申请 `P2P_ONLY`。类型 21 是其他电脑身份，静态代码路径首次选择 WLAN。类型 14 是 MacBook，系统分享使用 `com.xiaomi.hyperConnect` 线路并直接走 WLAN。类型 21 的其他互联服务兼容性尚未完成真机验收，不能把它当作类型 4 的无损替代。
+
+1. **电脑模式互传（`device_type = 4`，`pcmanager:miLyraShareTransfer`）首次请求 P2P，失败后是否重试取决于手机组件和错误码**：
    - 手机侧 `p114u1/X.java` 在 `device_type == 4` 时设置 `KEY_IS_PC = true`，`J1/q.java` 将目标包名设为 `"pcmanager"`，并无条件调用 `L(dVar)`（`p2pConnect()`，即显式指定 `connectMediumType = 32`）。
-   - 在 `J1/q.java` 的 `onChannelCreateFailed` 回调中，回退 `M(dVar)`（`wlanConnect()`，`connectMediumType = 128`）的条件是目标包名 `f1354b.equals("com.miui.mishare.connectivity")`。对于 `"pcmanager"`（电脑模式），`J1/q.java` **不存在 WLAN 回退分支**（`J1/M.java` 表项亦标注 `"miLyraShareTransfer": "wlan（仅苹果） p2p"`）；应按收到的完整服务名区分，不能仅因接收端是电脑就套用同一种策略。
+   - 旧样本（版本未核实）`J1/q.java` 的 `onChannelCreateFailed` 仅在目标包名为 `com.miui.mishare.connectivity` 时调用 `M(dVar)`（`wlanConnect()`，介质 128），不包含 `pcmanager`。
+   - 小米互传 5.5.1 的 `J1/C0265t.java` 中，`P` 发起直连，`onChannelCreateFailed` 调用 `S` 判断是否改由 `U` 请求 WLAN 128。对仍有效、未判为旧服务端的 `pcmanager` 任务，回调错误码仅匹配 `26009`（P2P 占用）、`15035`（其他方已创建 P2P）和 `26013`（本机热点占用）。判断用的是手机回调值，不能仅凭桌面发出的建连应答推断回调值。
+   - 对 `32` 请求直接回复 `Response.status=0`、不附带 `ServerQuery` 或 `ServerAvailable` 也不能复用当前 WLAN。2026-12-28 两次同网真机对照均进入 `kMediumUpgradeAsClient`，约 15 秒后报 `15006 timeout`，没有调用 `wlanConnect()`、没有申请 `128`，也没有文件落盘。
    - 若桌面端在物理 KCP 握手阶段因对端处于同一局域网而剥离 `PhysicalDeviceInfo.wifi_capabilities` 中的 P2P 能力位（`0x0060_0C00`），手机侧 `libmicontinuity.so` 的 `ServerClientSelectorP2P::ExecuteByLocal` 会在发送 `Request` 前直接以 **`status = 36018`（`p2p nego wifi capability not supported`）** 终止逻辑通道，连续重试 9 次后由 `M1/a.java` 与 `p021d2/H.java` 映射为 `-3001` 并弹出 **「PC正忙」**（`R.string.error_self_busy`）。
 2. **剪贴板同步（`com.milink.service:universalClipboard`）支持同网保持 WLAN**：
    - 已有 WLAN 认证路由可独立开通剪贴板 Stream。P2P 失败后没有跨介质复用的通道服务端。
 3. **主动互传的回退边界**。已通过 BLE 获取入组参数后，SDK 建链失败可由互传业务继续 BLE 传输。取消、停止或进入文件业务阶段后失败，均终止本次操作，避免重复请求手机确认。
+
+#### 类型 4 的错误码回退表
+
+以下错误码必须是手机收到的 `onChannelCreateFailed` 回调值。桌面端主动发送同一个数值，不能保证手机把它当作真实失败原因。
+
+| 回调码 | 手机含义 | 是否调用 `wlanConnect()` | 结果 |
+| ---: | --- | :---: | --- |
+| `26009` | `wifi p2p in used` | 是 | 已真机验证 WLAN 128 收件 |
+| `15035` | `logical conn p2p created by other` | 是 | 已真机验证 WLAN 128 收件 |
+| `26013` | `wifi local ap in used` | 是 | 已真机验证 WLAN 128 收件 |
+| `52020` | `channel not support` | 否 | 四次旧实验未见 WLAN 回退 |
+| `36018` | `p2p nego wifi capability not supported` | 否 | 进入 PC 忙错误路径 |
+| `36021` | `p2p nego no available roles after filter remote` | 否 | 不在电脑模式重试集合 |
+| `26015` | `wifi remote ap in used` | 否 | 不在电脑模式重试集合 |
+| `26025` | `wifi remote p2p in used` | 否 | 不在电脑模式重试集合 |
+
+因此，在保留类型 4 的前提下，目前已确认的 WLAN 回退只有 `26009`、`15035` 和 `26013` 三条错误码路径。能力位剥离、直接成功应答、改成 `P2P_PREFER` 或发送 `52020` 都不能替代这三条路径。
 
 ```mermaid
 graph TD
@@ -151,13 +184,37 @@ graph TD
 ```
 
 - **设备级能力宣告（`p2p_advertise_medium` / `wifi_capabilities`）**：只要平台 P2P 后端可用（`p2p_supported()`）且 `MISHARE_P2P != never`，物理同步帧始终宣告完整能力值 `0x0078_BCEF`（`WIFI_CAPABILITIES_BASE | WIFI_CAPABILITIES_P2P_BITS`）与 medium `32`，确保手机在电脑模式下发起互传时通过 `36018` 校验。macOS 通过 `interconnect-driver-macos::wifi_p2p::MacosWifiP2pDriver`（`CoreWLAN` 关联与 `AF_LINK` MAC 探测）接入同一契约。
-- **路由级升级判定**由 `P2pPolicy` 与 `WlanChannelProfile` 结合平台能力、偏好和当前路由的同网证据决定：已认证 WLAN 上收到 `com.miui.mishare.connectivity:miLyraShareTransfer` 的同网 medium 32 请求时回复 `52020` 快速回退 WLAN；收到 `pcmanager:miLyraShareTransfer` 等电脑模式 P2P 请求时应答 `ServerQuery` 并在收到加密 `ServerAvailable` 后移交 `session::p2p::run_wlan_upgrade` 入组并同步服务已认证 Stream 处理器。独立的 BLE 被动升级没有已认证 WLAN 父路由，不能承诺失败后自动恢复 WLAN 业务。
-- **电脑模式同网试探（默认关闭）**。在关闭「对外显示为平板」、`MISHARE_P2P=auto` 的条件下，给后台进程设置 `MISHARE_PCMANAGER_LAN_PROBE=1` 并重启。仅当已认证 WLAN 子路由的 `SyncInfo` 完整服务名为 `pcmanager:miLyraShareTransfer`、请求介质恰为 32 且通过[同网判定](../xiaomi_continuity_wire_invariants.md#11-已认证的系统分享优先使用现有局域网)时，才试回加密 `52020`。保留 P2P 能力声明、父会话和原接收确认策略。直接业务根、BLE 和其他服务不参与此实验。退出并移除环境变量后重启即可恢复默认策略。
-- **真机判据**。用手机系统分享发一份小文件，在后台信息级日志中依次核对该服务的 `conn_type=32`、`status=52020 probing=true`、同一次分享重新申请 WLAN 通道及文件落盘。只有实际通过局域网完成接收才能判定试探成功。应区分手机重复请求 32、手机提示失败和本机未命中同网判定，其他服务的 `conn_type=128` 不计入结果。
+- **路由级升级判定**由 `P2pPolicy` 与 `WlanChannelProfile` 结合平台能力、偏好和当前路由的同网证据决定。已认证 WLAN 上的 `com.miui.mishare.connectivity:miLyraShareTransfer` 同网 32 请求符合策略时仍回复 `52020`。`pcmanager:miLyraShareTransfer` 默认按电脑模式策略处理，允许作为客户端入组时应答 `ServerQuery`，收到加密 `ServerAvailable` 后移交 `session::p2p::run_wlan_upgrade` 入组。独立的 BLE 被动升级没有已认证 WLAN 父路由，不能承诺失败后自动恢复 WLAN 业务。
+- **电脑模式同网试探（默认 `26009`）**。小米电脑身份、`MISHARE_P2P=auto` 下，未设置 `MISHARE_PCMANAGER_LAN_PROBE` 时使用 `26009`。设置为 `15035` 或 `26013` 可切换两个实验码，显式设置 `26009` 也保持同一行为。`1` 和 `52020` 继续兼容原试探状态 `52020`，设置为 `0`、空值或未知值可关闭试探。每次换码后重启后台。仅在已认证 WLAN 子路由的 `SyncInfo` 完整服务名为 `pcmanager:miLyraShareTransfer`、请求介质为 32 且通过[同网判定](../xiaomi_continuity_wire_invariants.md#11-已认证的系统分享优先使用现有局域网)时，才用所选状态回复加密建连应答。保留 P2P 能力声明、父会话和原接收确认策略。直接业务根、BLE 和其他服务不参与此实验。移除环境变量后重启即可恢复默认策略。
+- **真机判据**。启用「仅并发」，用手机系统分享小文件。核对后台试探日志及应答的 `metrics.status`，对照手机同一任务的 `p2pConnect()/onChannelCreateFailed()`、`wlanConnect()` 与建连结果。仅当本次互传改用 WLAN、文件落盘且内容校验一致时，才判为接收成功。其他服务的 128、重复申请 32、未命中同网判定和手机未发出请求应分别记录。
 - **端口协商与退出恢复**。手机可以在 `LogiConnRequestFrame.private_data` 中仅携带 `NfcShareClientInfo` JSON，完成引入后再通过逻辑载荷发送 `RequestOfPeerPort` 或 `RequestOfCreateProxyChannel`。SDK 在识别到请求后创建通道。断开时撤销对应逻辑路由，若同一对端仍在共享网络投屏则继续保活。会话结束后入组守卫负责恢复原网络。
 - **Linux 临时连接生命周期**：Linux P2P 原生驱动（原 `platform/wifi_p2p/linux.rs`，现迁入 `interconnect-sdk/crates/interconnect-driver-linux/src/wifi_p2p/native.rs`）为每次协商使用独立 profile，直接对已知 SSID 定向探测，并在配置提供有效单播 BSSID 和 2.4/5 GHz 频道时限定目标与频段。一次配置只激活一次，`nmcli` 等待 18 秒，子进程另有 20 秒上限，给首次扫描和随后认证保留余量。失败时主动停止该 profile 的激活并删除它，再恢复原连接；如果 NetworkManager 已自动恢复则不重复切网。网卡独占令牌在清理结束后释放，不修改原 Wi-Fi profile 或 Windows 后端。
 
-2026-12-24，macOS 27.3 同网实测，保留电脑身份（`device_type = 4`），开启上述试探后从手机系统分享向电脑发送文件。桌面端在已认证 WLAN 子路由上共收到 4 个 `pcmanager:miLyraShareTransfer` 请求，介质均为 32，每次均回复加密 `52020`。最后一条应答后继续观察超过 30 秒，未见互传改用 128 或进入文件接收阶段。恢复默认策略后，下一条请求完成 `ServerQuery` / `ServerAvailable` 协商，随后约 10 秒内未扫描到手机热点。手机系统及互传组件版本未核实，仅凭桌面记录不能区分自动重试和用户重复分享，也不能将结论推广到其他版本。
+#### 小米电脑身份的同网接收实测
+
+2026-12-28，Xiaomi 17 / HyperOS 4（Android 17，小米互传 5.5.1，互联通信服务 6.0.510）与 macOS 27.3 同网。桌面使用小米电脑身份（类型 4）、仅并发、`MISHARE_P2P=auto`，保持原 P2P 能力声明。每个状态码单独重启试验后台，从手机系统文件管理器分享一个不同的小文件。下表的间隔取自桌面同一时钟，从记录拒绝应答到收到该线路下一次已认证请求，不含文件传输耗时。
+
+| 桌面建连应答 | 手机失败回调 | 手机再次申请 | 间隔 | 落盘字节数 | SHA-256 |
+| --- | --- | --- | ---: | ---: | --- |
+| `26009` | `26009` | WLAN 128 | 54 ms | 91,545 | 一致 |
+| `15035` | `15035` | WLAN 128 | 53 ms | 80,571 | 一致 |
+| `26013` | `26013` | WLAN 128 | 54 ms | 91,549 | 一致 |
+
+三轮手机均先记录 `P2P_ONLY` 和 `pcmanager:miLyraShareTransfer` 的 `mediumType=32`，随后 `onChannelCreateFailed` 收到对应错误码、`oldServer=false`，同一任务调用 `wlanConnect()`，仍向类型 4 的 `pcmanager` 请求 128。桌面三次收件均完成，原始样本、手机文件和实际收件文件的 SHA-256 逐一相同。三轮桌面 P2P 入组计数均为 0，测试期间对 Wi-Fi 连接标识、链路状态、接口地址及默认路由接口的 1,544 次采样未见变化。
+
+2026-12-29（本地时间）按默认配置再次复测 `26009`。桌面保持小米电脑身份和 `MISHARE_P2P=auto`，未设置 `MISHARE_PCMANAGER_LAN_PROBE`。日志确认手机先请求 `medium=32`，桌面回复 `26009`，随后手机重新请求 `medium=128`；文件接收以 `SUCCESS` 完成并落盘 `31,667,053` 字节。复测前后 Wi-Fi 接口均保持 active，接口地址未变化，测试后默认路由仍指向原 Wi-Fi 接口。该轮未发生 P2P 入组或 Wi-Fi 断开。
+
+这里验证的是首次申请 P2P 失败后，手机互传业务重新申请 WLAN。未观察到初次请求改为 `P2P_PREFER`。每个码只覆盖该版本、该场景的一次完整收件，不能据此比较可靠性或推断跨网、旧版本、大文件的表现。
+
+#### 电脑回复成功但不升级 P2P 的对照实测
+
+2026-12-28，在同一 Xiaomi 17 / HyperOS 4 与 macOS 27.3 环境再次保持小米电脑身份（类型 4）、仅并发和原 WLAN。对 `pcmanager:miLyraShareTransfer` 的 `request_conn_type=32` 直接回复 `Response.status=0`，不附带 `ServerQuery`、`ServerAvailable` 或其它升级帧。两次有效系统分享均得到相同结果：手机收到成功应答后仍进入 `kMediumUpgradeAsClient`，约 15 秒后以 `15006 timeout` 失败；手机没有调用 `wlanConnect()`，没有重新申请 WLAN 128，电脑没有生成接收文件。
+
+这排除了“回复成功即可把 32 当作现有 WLAN 数据通道复用”的方案。对类型 4，想从 P2P 请求转为 WLAN，仍须让手机进入它认可的错误码回退分支。该对照期间原 Wi-Fi 连接标识、链路状态、接口地址和默认路由接口共采样 782 次，均未变化。
+
+2026-12-24，macOS 27.3 同网实测，保留电脑身份（`device_type = 4`），开启 `52020` 试探后从手机系统分享向电脑发送文件。桌面端在已认证 WLAN 子路由上共收到 4 个 `pcmanager:miLyraShareTransfer` 请求，介质均为 32，每次均回复加密 `52020`。最后一条应答后继续观察超过 30 秒，未见互传改用 128 或进入文件接收阶段。恢复默认策略后，下一条请求完成 `ServerQuery` / `ServerAvailable` 协商，随后约 10 秒内未扫描到手机热点。手机系统及互传组件版本未核实，仅凭桌面记录不能区分自动重试和用户重复分享，也不能将结论推广到其他版本。
+
+#### 直连与其他互传线路实测
 
 2026-11-10，REDMI K90 Pro Max / HyperOS 4 的 Linux 现场诊断：电脑模式已完成认证并收到 `ServerAvailable`，多次关联被手机以 `ASSOC-REJECT status_code=1` 拒绝；旧流程在同一 SSID 上连续重试，使后续请求遭遇会话占用。首轮修复试用中首次激活在刚结束扫描时被 8 秒上限中断，第二次约 8.6 秒成功入组并完整接收图片。
 

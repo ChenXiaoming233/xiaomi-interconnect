@@ -10,7 +10,7 @@ use super::{
     inbound_auth,
     inbound_channel::{activate_inbound_server, parse_inbound_channel_server, ActiveProxyRoute},
     p2p_upgrade::{
-        self, decide_inbound_p2p_upgrade, is_p2p_server_available, spawn_local_p2p_go_prep,
+        decide_inbound_p2p_upgrade, is_p2p_server_available, spawn_local_p2p_go_prep,
         try_lan_fallback_response, InboundP2pDecision, PreparedLocalP2pGo, WlanP2pServerUpgrade,
         WlanP2pUpgrade, LOCAL_P2P_GO_ACK_GRACE, LOCAL_P2P_GO_PREP_TIMEOUT,
     },
@@ -275,7 +275,7 @@ pub(super) fn extract_p2p_config(upgrade: Option<LogiConnUpgradeFrame>) -> Resul
 }
 
 /// 校验入站 `Request` 的服务名、信任等级、超时与介质参数；不提前绑定数据 Socket，
-/// 以便 `52020` 同网回退或 P2P 升级路径按需处理 `private_data`（含 `NfcShareClientInfo` JSON）。
+/// 以便同网回退或 P2P 升级路径按需处理 `private_data`（含 `NfcShareClientInfo` JSON）。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn validate_inbound_request_params(
     registry: &ServiceRegistry,
@@ -323,8 +323,8 @@ pub(super) fn validate_inbound_request_params(
 }
 
 /// 统一处理已解密入站 `Request`：
-/// 1. 命中同网 `52020` 快速回退策略时仅拒绝该 P2P 子路由，保留父级 MessageCenter 会话；
-/// 2. 本地 Autonomous GO 在后台建组，成功时由 `Response(0).upgrade` 携带 `ServerAvailable`，失败时复核客户端入组许可。
+/// 1. 命中同网回退策略时仅拒绝该 P2P 子路由，保留父级 MessageCenter 会话；
+/// 2. 本地 Autonomous GO 在后台建组，成功时由 `Response(0).upgrade` 携带 `ServerAvailable`，失败时复核客户端入组许可；
 /// 3. 命中 P2P 客户端升级策略时回发 `ServerQuery` 能力应答并转入 `Handshaking(AuthPhase::AwaitingP2pServerAvailable)`；
 /// 4. 其余按普通 WLAN 逻辑路由绑定独立 KCP 数据 Socket。
 #[allow(clippy::too_many_arguments)]
@@ -356,15 +356,32 @@ pub(super) fn admit_and_respond_inbound_request(
     )?;
     let probing = profile.lan_fallback_probe_wire_service.as_deref() == Some(&route.wire_service);
     if probing {
-        tracing::info!(
-            wire_service = %route.wire_service,
-            logi_conn_id = id,
-            conn_type = request.request_conn_type,
-            stage = stage_label,
-            "WLAN RPC 同网回退试探收到已认证请求"
-        );
+        // 桌面日志只保存静态文案和许可的指标，不能依赖 conn_type 字段区分重试介质。
+        match request.request_conn_type {
+            P2P_MEDIUM_TYPE => tracing::info!(
+                wire_service = %route.wire_service,
+                logi_conn_id = id,
+                conn_type = request.request_conn_type,
+                stage = stage_label,
+                "WLAN RPC 同网回退试探收到已认证 P2P 请求（32）"
+            ),
+            WIFI_LAN_MEDIUM_GROUP => tracing::info!(
+                wire_service = %route.wire_service,
+                logi_conn_id = id,
+                conn_type = request.request_conn_type,
+                stage = stage_label,
+                "WLAN RPC 同网回退试探收到已认证 WLAN 请求（128）"
+            ),
+            conn_type => tracing::info!(
+                wire_service = %route.wire_service,
+                logi_conn_id = id,
+                conn_type,
+                stage = stage_label,
+                "WLAN RPC 同网回退试探收到其他介质的已认证请求"
+            ),
+        }
     }
-    if let Some(reject_52020) = try_lan_fallback_response(
+    if let Some((status, reject)) = try_lan_fallback_response(
         &route.wire_service,
         profile,
         &request,
@@ -377,7 +394,7 @@ pub(super) fn admit_and_respond_inbound_request(
             route.local_id,
             peer_id,
             id,
-            &reject_52020,
+            &reject,
             Some(&route.keys),
         )?;
         send_packet(auth, TRANS_DATA_TYPE_LOGICAL_PROTOCOL, &outer)?;
@@ -385,9 +402,9 @@ pub(super) fn admit_and_respond_inbound_request(
             service = %route.service,
             wire_service = %route.wire_service,
             logi_conn_id = id,
-            status = p2p_upgrade::CHANNEL_NOT_SUPPORTED,
+            status,
             probing,
-            "WLAN RPC 已回复 52020，等待对端重新申请局域网通道"
+            "WLAN RPC 已拒绝直连，等待对端重新申请局域网通道"
         );
         if let Some(peer) = auth.peer_identity() {
             route_events.push(EngineEvent::InboundLanFallbackTriggered {
@@ -453,9 +470,9 @@ pub(super) fn admit_and_respond_inbound_request(
                         service = %route.service,
                         logi_conn_id = id,
                         %error,
-                        "启动本地 Autonomous GO 建组线程失败，按策略评估同网 52020 回退或客户端入组"
+                        "启动本地 Autonomous GO 建组线程失败，按策略评估同网回退或客户端入组"
                     );
-                    if let Some(reject_52020) = try_lan_fallback_response(
+                    if let Some((status, reject)) = try_lan_fallback_response(
                         &route.wire_service,
                         profile,
                         &request,
@@ -468,10 +485,11 @@ pub(super) fn admit_and_respond_inbound_request(
                             route.local_id,
                             peer_id,
                             id,
-                            &reject_52020,
+                            &reject,
                             Some(&route.keys),
                         )?;
                         send_packet(auth, TRANS_DATA_TYPE_LOGICAL_PROTOCOL, &outer)?;
+                        tracing::info!(status, logi_conn_id = id, "启动建组线程失败后已回复同网回退");
                         if let Some(peer) = auth.peer_identity() {
                             route_events.push(EngineEvent::InboundLanFallbackTriggered {
                                 peer,
@@ -686,12 +704,12 @@ pub(super) fn poll_local_p2p_go_routes(
                             wire_service = %route.wire_service,
                             logi_conn_id = id,
                             %reason,
-                            "本地 Autonomous GO 建组失败或超时，按策略评估同网 52020 回退或客户端入组"
+                            "本地 Autonomous GO 建组失败或超时，按策略评估同网回退或客户端入组"
                         );
                         let peer_id = route
                             .peer_id
                             .context("P2P 建组失败回退缺少对端路由 ID")?;
-                        if let Some(reject_52020) =
+                        if let Some((status, reject)) =
                             registry.wlan_profile(&route.service).and_then(|profile| {
                                 try_lan_fallback_response(
                                     &route.wire_service,
@@ -708,7 +726,7 @@ pub(super) fn poll_local_p2p_go_routes(
                                 route.local_id,
                                 peer_id,
                                 id,
-                                &reject_52020,
+                                &reject,
                                 Some(&route.keys),
                             )?;
                             send_packet(auth, TRANS_DATA_TYPE_LOGICAL_PROTOCOL, &outer)?;
@@ -716,8 +734,8 @@ pub(super) fn poll_local_p2p_go_routes(
                                 service = %route.service,
                                 wire_service = %route.wire_service,
                                 logi_conn_id = id,
-                                status = p2p_upgrade::CHANNEL_NOT_SUPPORTED,
-                                "本地 Autonomous GO 失败后已回复 52020 同网回退"
+                                status,
+                                "本地 Autonomous GO 失败后已回复同网回退"
                             );
                             if let Some(peer) = auth.peer_identity() {
                                 route_events.push(EngineEvent::InboundLanFallbackTriggered {

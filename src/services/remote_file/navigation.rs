@@ -3,8 +3,7 @@
 use super::*;
 
 impl RemoteFileService {
-    /// 先从挂载目录或 SMB 读取，再按需从 MediaStore 索引和常用根目录合成结果。
-    /// 缓存和预设目录不能作为妙享远程内容服务的可用性证据。
+    /// 实时读取成功时以返回值为准，包括空目录。无法实时读取时只展示已同步的索引。
     pub fn list_directory(
         &self,
         raw_device_id: &str,
@@ -23,105 +22,22 @@ impl RemoteFileService {
             .get(device_id)
             .map(|ctx| ctx.state.clone());
 
-        // 1. 尝试通过已挂载的系统原生 SMB 目录读取
         if let Some(state) = &state_opt {
             if let Some(mount_root) = &state.local_mount_path {
                 if let Ok(entries) = Self::list_via_local_mount(mount_root, &norm_dir) {
-                    if !entries.is_empty() {
-                        self.index_discovered_entries(device_id, &entries);
-                        return Ok(entries);
-                    }
+                    self.index_discovered_entries(device_id, &entries);
+                    return Ok(entries);
                 }
             }
-            // 尝试通过 smbclient 直接列出
             if let (Some(samba), false) = (&state.samba_info, state.peer_ip.is_empty()) {
                 if let Ok(entries) = Self::list_via_smbclient(&state.peer_ip, samba, &norm_dir) {
-                    if !entries.is_empty() {
-                        self.index_discovered_entries(device_id, &entries);
-                        return Ok(entries);
-                    }
+                    self.index_discovered_entries(device_id, &entries);
+                    return Ok(entries);
                 }
             }
-            let _ = state;
-        }
-        // 2. 从引擎一A (MediaStore SQLite / queryTypeDb) 磁盘按需索引查询
-        let mut map = BTreeMap::<String, RemoteFileEntry>::new();
-        for entry in self
-            .query_directory_entries(device_id, &norm_dir)
-            .unwrap_or_default()
-        {
-            map.insert(entry.path.clone(), entry);
-        }
-        if !map.is_empty() {
-            if norm_dir == "/sdcard" {
-                for std_folder in [
-                    "DCIM",
-                    "Pictures",
-                    "Download",
-                    "Documents",
-                    "Movies",
-                    "Music",
-                    "MIUI",
-                ] {
-                    let p = format!("/sdcard/{std_folder}");
-                    map.entry(p.clone()).or_insert_with(|| RemoteFileEntry {
-                        id: p.clone(),
-                        name: std_folder.to_string(),
-                        path: p,
-                        parent_path: "/sdcard".to_string(),
-                        is_dir: true,
-                        size: 0,
-                        modified_at: 0,
-                        mime_type: "inode/directory".to_string(),
-                        category: RemoteFileCategory::All,
-                        source_engine: RemoteFileEngineKind::MilinkDistributedRpc,
-                        mirror_resource_url: None,
-                        local_cache_path: None,
-                    });
-                }
-            }
-            let mut out: Vec<RemoteFileEntry> = map.into_values().collect();
-            out.sort_by(|a, b| {
-                b.is_dir
-                    .cmp(&a.is_dir)
-                    .then_with(|| b.modified_at.cmp(&a.modified_at))
-                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            });
-            return Ok(out);
         }
 
-        // 3. 根目录默认常用文件夹兜底
-        if norm_dir == "/sdcard" {
-            for std_folder in [
-                "DCIM",
-                "Pictures",
-                "Download",
-                "Documents",
-                "Movies",
-                "Music",
-                "MIUI",
-            ] {
-                let p = format!("/sdcard/{std_folder}");
-                map.insert(
-                    p.clone(),
-                    RemoteFileEntry {
-                        id: p.clone(),
-                        name: std_folder.to_string(),
-                        path: p,
-                        parent_path: "/sdcard".to_string(),
-                        is_dir: true,
-                        size: 0,
-                        modified_at: 0,
-                        mime_type: "inode/directory".to_string(),
-                        category: RemoteFileCategory::All,
-                        source_engine: RemoteFileEngineKind::MilinkDistributedRpc,
-                        mirror_resource_url: None,
-                        local_cache_path: None,
-                    },
-                );
-            }
-        }
-        let mut out: Vec<RemoteFileEntry> = map.into_values().collect();
+        let mut out = self.query_directory_entries(device_id, &norm_dir)?;
         out.sort_by(|a, b| {
             b.is_dir
                 .cmp(&a.is_dir)
@@ -252,5 +168,42 @@ impl RemoteFileService {
         });
         out.truncate(500);
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_only_lists_indexed_paths_and_live_empty_mount_overrides_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = RemoteFileService::new("test-local", dir.path());
+        let peer = "FEED0001";
+        service.record_channel_failure(
+            peer,
+            "文件服务未注册",
+            Some(RemoteFileChannelBlock::Unregistered),
+        );
+        assert!(service.list_directory(peer, "/").unwrap().is_empty());
+        service
+            .ingest_type_db_json(
+                peer,
+                r#"[{"_data":"/sdcard/Samples/Images/photo.jpg"},{"_data":"/sdcard/readme.txt"}]"#,
+            )
+            .unwrap();
+        let entries = service.list_directory(peer, "/sdcard").unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0].is_dir);
+        assert_eq!(entries[0].name, "Samples");
+        assert_eq!(entries[1].name, "readme.txt");
+
+        let mount = tempfile::tempdir().unwrap();
+        service.bind_test_mount(peer, mount.path());
+        assert!(service.list_directory(peer, "/sdcard").unwrap().is_empty());
+        std::fs::create_dir(mount.path().join("Download")).unwrap();
+        let live = service.list_directory(peer, "/sdcard").unwrap();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].name, "Download");
     }
 }

@@ -4,10 +4,12 @@
 //! 确保建连顺序严格为：先打开 `com.milink.service:DistributedFile` 唤醒手机服务端并完成逻辑确认，
 //! 再打开 `com.milink.service:DistributedFileServer`。协商后的业务处理由注册表交给服务适配器。
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{
-    RemoteFileService, DISTRIBUTED_FILE_DATA_SERVICE_NAME, DISTRIBUTED_FILE_FULL_SERVICE_NAME,
+    RemoteFileChannelBlock, RemoteFileService, DISTRIBUTED_FILE_DATA_SERVICE_NAME,
+    DISTRIBUTED_FILE_FULL_SERVICE_NAME,
 };
 use crate::continuity::netbus::peer::canonical_peer_key;
 use crate::continuity::session::route_orchestration::RouteOpenAction;
@@ -15,28 +17,15 @@ use crate::continuity::session::shared_routes::{
     SHARED_SAME_ACCOUNT_TRUST_LEVEL, SHARED_TRUST_SAME_GROUP_LEVEL, SHARED_TRUST_SHARED_LEVEL,
 };
 
-/// 手机端返回服务未找到/未注册时的状态码（`service not found`）。
-pub(crate) const STATUS_SERVICE_NOT_FOUND: u32 = 15014;
+/// 小米互联服务 Mac 4.0.5 的 micontinuity_sdk 将协议无效与服务名未注册分开编码。
+const STATUS_LOGICAL_INVALID_PROTOCOL: u32 = 15014;
+const STATUS_SERVICE_UNREGISTERED: u32 = 15021;
 /// 手机端通道校验发现服务未注册时返回的状态码（`channel invalid service`）。
 pub(crate) const STATUS_CHANNEL_INVALID_SERVICE: u32 = 52017;
 /// 手机端通道校验发现 `trust_level` 不匹配时返回的状态码。
 pub(crate) const STATUS_CHANNEL_MISMATCH_TRUST_LEVEL: u32 = 52019;
 /// 手机端通道校验发现不支持该通道类型时返回的状态码（`channel not support`）。
 pub(crate) const STATUS_CHANNEL_NOT_SUPPORTED: u32 = 52020;
-
-/// 判断对端断开/拒绝状态码是否属于确定性不支持错误（继续冷启动重试无意义）。
-pub(crate) const fn is_permanent_unsupported_wire_status(status: Option<u32>) -> bool {
-    matches!(
-        status,
-        Some(
-            STATUS_CHANNEL_INVALID_SERVICE
-                | STATUS_CHANNEL_NOT_SUPPORTED
-                | STATUS_SERVICE_NOT_FOUND
-        )
-    )
-}
-
-use std::sync::Arc;
 
 /// Runtime 向已认证物理会话提交的远程文件顺序开通计划标识。
 pub(crate) const ROUTE_PLAN_ID: &str = "remote-file";
@@ -158,7 +147,10 @@ impl RemoteFileRouteOrchestrator {
         trust_level: u32,
         now: Instant,
     ) {
-        if !is_distributed_file_control_service(service_name) || self.data_requested {
+        if self.has_terminal_error()
+            || !is_distributed_file_control_service(service_name)
+            || self.data_requested
+        {
             return;
         }
         let device_id = canonical_peer_key(raw_device_id);
@@ -183,7 +175,7 @@ impl RemoteFileRouteOrchestrator {
         reason: &str,
         now: Instant,
     ) {
-        if !is_distributed_file_service(service_name) {
+        if self.has_terminal_error() || !is_distributed_file_service(service_name) {
             return;
         }
         let device_id = canonical_peer_key(raw_device_id);
@@ -234,22 +226,37 @@ impl RemoteFileRouteOrchestrator {
             }
         }
 
-        if is_permanent_unsupported_wire_status(status) {
-            let code = status.unwrap_or_default();
-            let detail = match reason.trim() {
-                "" => format!("手机端不支持或未开启 {service_name} 通道 (status={code})"),
-                msg => format!("手机端不支持或未开启 {service_name} 通道 (status={code}, {msg})"),
+        // 手机先启动控制 RPC，再注册数据监听。数据通道可能赶在注册前到达，保留一次延迟重试。
+        let block = match status {
+            Some(STATUS_SERVICE_UNREGISTERED) if is_control || self.data_retries_left == 0 => {
+                Some(RemoteFileChannelBlock::Unregistered)
+            }
+            Some(
+                STATUS_LOGICAL_INVALID_PROTOCOL
+                | STATUS_CHANNEL_INVALID_SERVICE
+                | STATUS_CHANNEL_NOT_SUPPORTED,
+            ) => Some(RemoteFileChannelBlock::Unsupported),
+            _ => None,
+        };
+        if let (Some(block), Some(code)) = (block, status) {
+            let detail = match block {
+                RemoteFileChannelBlock::Unregistered => {
+                    format!("手机端未注册 {service_name} 服务 (status={code})")
+                }
+                RemoteFileChannelBlock::Unsupported => {
+                    format!("手机端不支持 {service_name} 协议或通道 (status={code})")
+                }
             };
             tracing::warn!(
                 %device_id,
                 svc = %service_name,
                 status = code,
-                %reason,
-                "手机端明确不支持远程文件通道，跳过冷启动重试"
+                "远程文件服务未注册或通道不受支持，暂停自动连接"
             );
+            self.pending.clear();
             self.last_reported_error = Some(detail.clone());
             if let Some(service) = &self.service {
-                service.record_channel_failure(&device_id, detail, true);
+                service.record_channel_failure(&device_id, detail, Some(block));
             }
             return;
         }
@@ -332,7 +339,7 @@ impl RemoteFileRouteOrchestrator {
         }
         self.last_reported_error = Some(detail.clone());
         if let Some(service) = &self.service {
-            service.record_channel_failure(&device_id, detail, false);
+            service.record_channel_error(&device_id, detail);
         }
     }
 
@@ -354,6 +361,9 @@ impl RemoteFileRouteOrchestrator {
         due
     }
 }
+
+#[cfg(test)]
+mod registration_tests;
 
 #[cfg(test)]
 mod tests {
@@ -633,7 +643,7 @@ mod tests {
         for status in [
             STATUS_CHANNEL_INVALID_SERVICE,
             STATUS_CHANNEL_NOT_SUPPORTED,
-            STATUS_SERVICE_NOT_FOUND,
+            STATUS_LOGICAL_INVALID_PROTOCOL,
         ] {
             let root = std::env::temp_dir()
                 .join(format!("route-unsupported-{status}-{}", uuid::Uuid::new_v4()));
@@ -657,7 +667,10 @@ mod tests {
                 .into_iter()
                 .find(|s| s.device_id == "AABBCCDD")
                 .unwrap();
-            assert!(state.channel_unsupported);
+            assert_eq!(
+                state.channel_block,
+                Some(RemoteFileChannelBlock::Unsupported)
+            );
             assert_eq!(state.auth_status, "error");
             assert!(state.last_failed_at_ms.is_some());
             assert!(state.last_error.as_deref().is_some_and(|e| e.contains(&status.to_string())));
@@ -712,7 +725,7 @@ mod tests {
             .find(|s| s.device_id == "AABBCCDD")
             .unwrap();
         assert_eq!(state.auth_status, "error");
-        assert!(!state.channel_unsupported);
+        assert_eq!(state.channel_block, None);
         assert!(state.last_failed_at_ms.is_some());
         assert!(state
             .last_error

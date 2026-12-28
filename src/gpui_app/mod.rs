@@ -272,7 +272,8 @@ fn open_mishare_confirm_window_in_app(
     } else {
         crate::i18n::tr("接收文件", "Receive File")
     };
-    let bounds = Bounds::centered(None, size(px(360.0), px(156.0)), cx);
+    let (initial_size, min_size) = mishare_window::window_sizes();
+    let bounds = Bounds::centered(None, initial_size, cx);
     let open_task = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -283,7 +284,7 @@ fn open_mishare_confirm_window_in_app(
             }),
             window_background: WindowBackgroundAppearance::Opaque,
             window_decorations: platform_window_decorations(),
-            window_min_size: Some(size(px(340.0), px(148.0))),
+            window_min_size: Some(min_size),
             app_id: Some("com.xiaomi.interconnect".into()),
             ..Default::default()
         },

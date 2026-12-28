@@ -90,7 +90,7 @@ pub(super) struct DeviceRemoteContext {
     pub(super) search_results: Vec<RemoteFileEntry>,
     /// 待通过 `com.milink.service:DistributedFile` 发送的出站 JSON-RPC 队列。
     pub(super) outbound_rpc: VecDeque<Vec<u8>>,
-    /// 最近一次发起 `connect_and_authorize` 的毫秒时间戳（防并发重复触发）。
+    /// 最近一次自动连接的毫秒时间戳，None 表示本会话尚未自动建连。
     pub(super) last_connect_ms: Option<i64>,
     /// 最近一次建立 `com.milink.service:DistributedFileServer` 数据通道的时间戳。
     pub(super) data_channel_ready: Option<Instant>,
@@ -108,6 +108,18 @@ impl DeviceRemoteContext {
             last_connect_ms: None,
             data_channel_ready: None,
         }
+    }
+
+    fn mark_connecting(&mut self, now_ms: i64) {
+        self.data_channel_ready = None;
+        let state = &mut self.state;
+        if state.samba_info.is_none() && state.auth_status != "authorized" {
+            state.auth_status = "connecting".to_string();
+        }
+        state.channel_block = None;
+        state.last_error = None;
+        state.last_failed_at_ms = None;
+        state.updated_at_ms = now_ms;
     }
 }
 
@@ -325,16 +337,7 @@ impl RemoteFileService {
         let Ok(mut session) = self.session.write() else {
             return;
         };
-        let ctx = session.device_mut(&norm_id);
-        ctx.data_channel_ready = None;
-        let state = &mut ctx.state;
-        if state.samba_info.is_none() && state.auth_status != "authorized" {
-            state.auth_status = "connecting".to_string();
-        }
-        state.channel_unsupported = false;
-        state.last_error = None;
-        state.last_failed_at_ms = None;
-        state.updated_at_ms = unix_ms_i64();
+        session.device_mut(&norm_id).mark_connecting(unix_ms_i64());
     }
 
     /// 记录指定设备已建立 `DistributedFileServer` 数据通道，并返回本次安装的时间戳用于退出时精确清理。
@@ -395,15 +398,15 @@ impl RemoteFileService {
 
     /// 记录远程文件通道建立或 RPC 交互失败的具体原因，供状态卡和重试提示展示。
     pub fn record_channel_error(&self, raw_device_id: &str, message: impl Into<String>) {
-        self.record_channel_failure(raw_device_id, message, false);
+        self.record_channel_failure(raw_device_id, message, None);
     }
 
-    /// 记录远程文件通道失败并标记对端是否明确不支持该通道（如 52017 / 52020 / 15014）。
+    /// 诊断详情仅在服务内使用。没有阻断原因时，临时错误仍走原有冷却策略。
     pub(crate) fn record_channel_failure(
         &self,
         raw_device_id: &str,
         message: impl Into<String>,
-        unsupported: bool,
+        block: Option<RemoteFileChannelBlock>,
     ) {
         let norm_id = canonical_peer_key(raw_device_id);
         if norm_id.is_empty() {
@@ -417,7 +420,7 @@ impl RemoteFileService {
         let ctx = session.device_mut(&norm_id);
         let data_ready = ctx.data_channel_ready.is_some();
         let state = &mut ctx.state;
-        state.channel_unsupported = unsupported;
+        state.channel_block = block;
         state.last_error = Some(msg);
         if state.samba_info.is_none() && !data_ready {
             state.auth_status = "error".to_string();
@@ -478,14 +481,18 @@ impl RemoteFileService {
                 return;
             };
             let ctx = session.device_mut(&id);
+            // 列表和状态查询可能使用失败前的快照。在同一把锁内复核，避免覆盖刚收到的未注册结果。
+            if !ctx.state.should_auto_connect(now) {
+                return;
+            }
             if let Some(prev) = ctx.last_connect_ms {
                 if now.saturating_sub(prev) < 10_000 {
                     return;
                 }
             }
             ctx.last_connect_ms = Some(now);
+            ctx.mark_connecting(now);
         }
-        self.mark_connecting(&id);
         self.request_connect(&id);
     }
 
@@ -882,7 +889,7 @@ mod tests {
         let peer = "fixture-phone";
         let engine = RemoteFileEngineKind::MirrorContentResolver;
         service.register_peer(peer, "", "192.0.2.1");
-        assert!(!service.list_directory(peer, "/sdcard").unwrap().is_empty());
+        assert!(service.list_directory(peer, "/sdcard").unwrap().is_empty());
         let mut state = service.device_states().pop().unwrap();
         assert_eq!(state.mirror_65538_supported, None);
         assert!(!state.available_engines.contains(&engine));
@@ -1296,7 +1303,7 @@ mod tests {
         svc.register_peer(dev, "MockPhone", "192.0.2.10");
 
         // 即使先前处于 idle 状态，通道失败也应进入 error 并记录失败冷却时间戳。
-        svc.record_channel_failure(dev, "对端主动断开逻辑路由", false);
+        svc.record_channel_error(dev, "对端主动断开逻辑路由");
         let failed = svc.device_states().into_iter().next().unwrap();
         assert_eq!(failed.auth_status, "error");
         let failed_at = failed
@@ -1319,12 +1326,12 @@ mod tests {
         assert_eq!(after_new_ip.last_failed_at_ms, None);
 
         // mark_connecting 与 mark_data_channel_ready 均应清除 last_failed_at_ms。
-        svc.record_channel_failure(dev, "临时失败", false);
+        svc.record_channel_error(dev, "临时失败");
         assert!(svc.device_states()[0].last_failed_at_ms.is_some());
         svc.mark_connecting(dev);
         assert_eq!(svc.device_states()[0].last_failed_at_ms, None);
 
-        svc.record_channel_failure(dev, "再次失败", false);
+        svc.record_channel_error(dev, "再次失败");
         assert!(svc.device_states()[0].last_failed_at_ms.is_some());
         let _ = svc.mark_data_channel_ready(dev);
         assert_eq!(svc.device_states()[0].last_failed_at_ms, None);
@@ -1350,11 +1357,18 @@ mod tests {
         svc.register_peer(dev, "MockPhone", "192.0.2.10");
         let svc_cb = svc.clone();
         svc.set_connect_handler(Arc::new(move |peer| {
-            svc_cb.record_channel_failure(peer, "手机端拒绝通道 (status=52017)", true);
+            svc_cb.record_channel_failure(
+                peer,
+                "手机端拒绝通道 (status=52017)",
+                Some(RemoteFileChannelBlock::Unsupported),
+            );
         }));
         let err = svc.connect_and_authorize(dev).unwrap_err().to_string();
         assert!(err.contains("52017"), "got: {err}");
-        assert!(svc.device_states()[0].channel_unsupported);
+        assert_eq!(
+            svc.device_states()[0].channel_block,
+            Some(RemoteFileChannelBlock::Unsupported)
+        );
 
         let _ = std::fs::remove_dir_all(root);
     }

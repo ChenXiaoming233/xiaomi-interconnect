@@ -120,8 +120,15 @@ fn devices(states: Vec<service::RemoteDeviceFileState>) -> Vec<RemoteDeviceFileS
                     available_size: i.available_size,
                 })
                 .collect(),
-            last_error: if s.channel_unsupported {
-                Some("手机当前不支持远程文件通道".into())
+            last_error: if let Some(block) = s.channel_block {
+                Some(match block {
+                    service::RemoteFileChannelBlock::Unregistered => {
+                        crate::i18n::errors::REMOTE_FILE_UNREGISTERED.into()
+                    }
+                    service::RemoteFileChannelBlock::Unsupported => {
+                        "手机当前不支持远程文件通道".into()
+                    }
+                })
             } else if s.auth_status == "waiting_phone_confirm" {
                 Some("请在手机上确认文件访问请求".into())
             } else if s.auth_status == "rejected" {
@@ -187,14 +194,13 @@ impl RemoteFileApi<'_> {
         }
         self.0
             .run_slow(SlowSubsystem::RemoteFs, move |rt| {
-                let (id, states) =
-                    rt.remote_file_connect(&id)
-                        .map_err(|err| match AppError::from(err) {
-                            AppError::RemoteFileConnectFailed(detail) => {
-                                AppError::RemoteFileConnectFailed(connection_hint(&detail).into())
-                            }
-                            other => other,
-                        })?;
+                let (id, states) = rt.remote_file_connect(&id).map_err(|err| {
+                    if err.code == "remote_file_connect_failed" {
+                        AppError::RemoteFileConnectFailed(connection_hint(&err.message).into())
+                    } else {
+                        AppError::from(err)
+                    }
+                })?;
                 Ok((id, devices(states)))
             })
             .await
@@ -364,6 +370,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unregistered_service_has_the_same_safe_hint_for_manual_and_automatic_connections() {
+        use crate::i18n::{with_test_locale, Locale};
+
+        let detail = "模拟对端原文：手机端拒绝、超时";
+        let projected = devices(vec![service::RemoteDeviceFileState {
+            channel_block: Some(service::RemoteFileChannelBlock::Unregistered),
+            auth_status: "error".into(),
+            last_error: Some(detail.into()),
+            ..Default::default()
+        }]);
+        let error = AppError::from_code_with_message("remote_file_service_unregistered", detail);
+        for (locale, expected) in [(Locale::ZhCn, "未注册"), (Locale::EnUs, "registered")] {
+            with_test_locale(locale, || {
+                let hint = projected[0].localized_error().unwrap();
+                assert_eq!(error.to_string(), hint);
+                assert!(hint.contains("15021") && hint.contains(expected));
+                assert!(!hint.contains("拒绝") && !hint.contains("模拟对端原文"));
+            });
+        }
+    }
+
+    #[test]
     fn remote_file_hints_never_expose_channel_diagnostics() {
         for (status, unsupported, reason, expected) in [
             ("error", false, "通道协商超时", "响应超时"),
@@ -375,7 +403,7 @@ mod tests {
         ] {
             let projected = devices(vec![service::RemoteDeviceFileState {
                 auth_status: status.into(),
-                channel_unsupported: unsupported,
+                channel_block: unsupported.then_some(service::RemoteFileChannelBlock::Unsupported),
                 last_error: Some(format!("{reason} fixture-private-detail")),
                 ..Default::default()
             }]);

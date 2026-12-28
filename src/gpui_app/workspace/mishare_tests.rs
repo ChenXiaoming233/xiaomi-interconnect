@@ -3,7 +3,6 @@
 use super::*;
 use crate::application_api::{AppSnapshot, DeviceInfo, MiShareTransferView, TransferPhase};
 use crate::gpui_app::store::test_support::TestBackend;
-use crate::gpui_app::views::mishare_window::MiShareConfirmWindow;
 use gpui::{point, px, size, FileDropEvent, MouseButton, TestAppContext, VisualTestContext};
 use std::time::Duration;
 
@@ -1164,102 +1163,4 @@ fn mishare_direct_warning_wraps_without_truncating_on_narrow_viewport(cx: &mut T
     assert!(narrow_banner.size.height >= px(52.0));
     assert!(narrow_warning.bottom() <= narrow_banner.bottom());
     assert!(narrow_warning.size.height > wide_warning.size.height);
-}
-
-fn confirm_window(
-    sender_name: String,
-    cx: &mut TestAppContext,
-) -> (gpui::Entity<MiShareConfirmWindow>, &mut VisualTestContext) {
-    use std::sync::atomic::AtomicBool;
-    use std::sync::Arc;
-
-    cx.add_window_view(|window, cx| {
-        MiShareConfirmWindow::new(
-            "示例报告.pdf".into(),
-            1024,
-            sender_name,
-            None,
-            None,
-            None,
-            Arc::new(AtomicBool::new(false)),
-            window.window_handle(),
-            true,
-            false,
-            false,
-            None,
-            cx,
-        )
-    })
-}
-
-#[gpui::test]
-fn mishare_confirm_window_keeps_size_visible_beside_long_sender(cx: &mut TestAppContext) {
-    let (_view, window) = confirm_window("示例手机".repeat(20), cx);
-    let mut size_width = None;
-    for width in [360.0, 340.0] {
-        window.simulate_resize(size(px(width), px(156.0)));
-        window.run_until_parked();
-        let sender = window.debug_bounds("mishare-confirm-sender").unwrap();
-        let file_size = window.debug_bounds("mishare-confirm-size").unwrap();
-        assert_eq!(file_size.left() - sender.right(), px(8.0));
-        assert_eq!(file_size.top(), sender.top());
-        assert!(file_size.right() <= px(width - 16.0));
-        assert_eq!(
-            file_size.size.width,
-            *size_width.get_or_insert(file_size.size.width)
-        );
-    }
-}
-
-#[gpui::test]
-fn mishare_confirm_window_retains_failed_state_without_closing(cx: &mut TestAppContext) {
-    use crate::gpui_app::views::mishare_window::confirm_window::ConfirmPhase;
-
-    let save_dir = std::env::temp_dir();
-    let missing_file = save_dir.join(format!(
-        "xi-confirm-missing-{}.bin",
-        uuid::Uuid::new_v4().simple()
-    ));
-    let (view, win_cx) = confirm_window("示例手机".into(), cx);
-    win_cx.simulate_resize(size(px(380.0), px(180.0)));
-    win_cx.run_until_parked();
-
-    // 1. 打开不存在的已接收文件时，不静默关窗，而是保留失败结果页与重试打开入口。
-    view.update(win_cx, |win, cx| {
-        win.open_completed_path_for_test(missing_file.clone(), save_dir.clone(), cx);
-    });
-    win_cx.run_until_parked();
-    view.read_with(win_cx, |win, _| {
-        assert!(matches!(
-            win.phase_for_test(),
-            ConfirmPhase::Failed {
-                saved_path: Some(_),
-                ..
-            }
-        ));
-    });
-    assert!(win_cx.debug_bounds("mishare-confirm-failed-reason").is_some());
-    assert!(win_cx.debug_bounds("mishare-failed-open-dir").is_some());
-    assert!(win_cx.debug_bounds("mishare-failed-view-records").is_some());
-    assert!(win_cx.debug_bounds("mishare-failed-retry-open").is_some());
-    assert!(win_cx.debug_bounds("mishare-failed-close").is_some());
-
-    // 2. 传输失败态（无本地文件）不显示重试打开，仍保留打开目录、查看记录与关闭。
-    view.update(win_cx, |win, cx| {
-        win.enter_failed_for_test("连接已中断".into(), None, save_dir.clone(), cx);
-    });
-    win_cx.run_until_parked();
-    assert!(win_cx.debug_bounds("mishare-confirm-failed-reason").is_some());
-    assert!(win_cx.debug_bounds("mishare-failed-open-dir").is_some());
-    assert!(win_cx.debug_bounds("mishare-failed-view-records").is_some());
-    assert!(win_cx.debug_bounds("mishare-failed-retry-open").is_none());
-    let close_btn = win_cx
-        .debug_bounds("mishare-failed-close")
-        .unwrap()
-        .center();
-
-    // 3. 只有用户主动点击关闭时才移除窗口。
-    win_cx.simulate_click(close_btn, Default::default());
-    win_cx.run_until_parked();
-    assert!(cx.update(|app| app.windows().is_empty()));
 }

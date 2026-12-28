@@ -90,7 +90,7 @@ pub(crate) struct Runtime {
     pub(crate) service_bus: Arc<service_bus::RuntimeServiceBus>,
     p2p_driver: Arc<crate::platform::wifi_p2p::PlatformWifiP2pDriver>,
     p2p_policy: Arc<interconnect_core::sdk::P2pPolicy>,
-    pcmanager_lan_probe: bool,
+    pcmanager_lan_probe: Option<interconnect_core::sdk::LanFallbackProbeStatus>,
     engine: Arc<interconnect_core::sdk::InterconnectEngine>,
     lan_receiver: device_profile::lan_receiver::LanReceiver,
     settings: Arc<configuration::Configuration>,
@@ -267,13 +267,18 @@ impl Runtime {
             service_bus.clone(),
             config.device_mode,
         );
-        let pcmanager_lan_probe = !test_isolation
+        let pcmanager_lan_probe = if !test_isolation
             && engine_config.network.p2p_preference == interconnect_core::sdk::P2pPreference::Auto
-            && std::env::var("MISHARE_PCMANAGER_LAN_PROBE").as_deref() == Ok("1");
+        {
+            crate::services::file_transfer::channel_adapter::pcmanager_probe_from_env(
+                std::env::var("MISHARE_PCMANAGER_LAN_PROBE").ok().as_deref(),
+            )
+        } else {
+            None
+        };
         crate::services::file_transfer::channel_adapter::register(
             &plugin_host.registry,
             file_transfer.clone(),
-            false,
         )?;
         let initial_direct_mode = config.network_direct.wifi_direct_mode(config.device_mode);
         let initial_advanced = config.network_direct.network_advanced(config.device_mode);

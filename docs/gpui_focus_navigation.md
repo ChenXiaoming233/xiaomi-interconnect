@@ -82,7 +82,7 @@ div()
 | 主工作台根节点 | 0 | 已接入 |
 | 登录表单（LoginView） | 10 | 已接入 |
 | 设置弹窗（ControlCenterModal） | 20 | 已接入；本机名称输入框使用局部 tab_index(4) |
-| MiShare 确认窗口 | 30 | 已接入（配合 `MiShareConfirm` key context 支持 `Enter` 接受/打开文件、`Esc`/`Ctrl+W` 关闭） |
+| MiShare 接收窗口 | 30 | 初始焦点在窗口上，`Enter` 接受或打开文件。`Tab` 按从左到右的顺序选择底部按钮，`Shift+Tab` 反向选择。`Enter` 或空格执行选中操作，`Esc` 或 `Ctrl+W`（macOS 为 `Cmd+W`）关闭窗口。 |
 | 云服务可信设备验证弹窗（CloudAuth） | 40 | 已接入 `focus_trap_scope` + `ui_modal_dialog`；6 位验证码输入框自动获焦并支持回车直接校验 |
 | 云相册回收站永久删除确认弹窗（GalleryPurge） | 50 | 已接入 `ui_confirm_dialog`（内置 `focus_trap_scope` + `ui_modal_dialog` + `ui_a11y_inert` 底层隔离） |
 

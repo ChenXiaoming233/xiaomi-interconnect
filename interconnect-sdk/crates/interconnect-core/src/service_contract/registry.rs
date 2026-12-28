@@ -23,6 +23,18 @@ pub struct ChannelProfile {
     pub idle_timeout: Duration,
 }
 
+/// 已认证同网试探可模拟的建连拒绝原因。数值来自互联通信服务 6.0.510 的状态表。
+/// 仅用于显式登记的试探线路，不代表本机实际的无线资源状态。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum LanFallbackProbeStatus {
+    #[default]
+    ChannelNotSupported = 52020,
+    P2pInUse = 26009,
+    P2pCreatedByOther = 15035,
+    LocalApInUse = 26013,
+}
+
 /// 已认证 WLAN 路由的线路兼容参数，不改变服务认证及介质准入策略。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WlanChannelProfile {
@@ -51,6 +63,8 @@ pub struct WlanChannelProfile {
     pub lan_fallback_wire_service: Option<String>,
     /// 仅在自动模式下试探同网回退的另一个完整服务名。`None` 关闭试探，不影响已验证的回退线路。
     pub lan_fallback_probe_wire_service: Option<String>,
+    /// 只影响上面的试探线路，常规回退始终使用 52020。
+    pub lan_fallback_probe_status: LanFallbackProbeStatus,
 }
 
 impl Default for WlanChannelProfile {
@@ -70,6 +84,7 @@ impl Default for WlanChannelProfile {
             allow_p2p_upgrade: false,
             lan_fallback_wire_service: None,
             lan_fallback_probe_wire_service: None,
+            lan_fallback_probe_status: LanFallbackProbeStatus::default(),
         }
     }
 }

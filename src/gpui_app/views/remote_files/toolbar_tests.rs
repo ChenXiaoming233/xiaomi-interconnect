@@ -200,6 +200,31 @@ fn storage_follows_its_device_and_reading_it_preserves_the_directory(cx: &mut Te
 }
 
 #[gpui::test]
+fn unregistered_file_service_keeps_manual_retry_on_an_empty_page(cx: &mut TestAppContext) {
+    let backend = TestBackend::new();
+    let (page, cx) = open_page(&backend, cx);
+    let generation = page.update(cx, |page, cx| {
+        let mut state = page.remote_file_states[0].clone();
+        state.auth_status = "error".into();
+        state.last_error = Some(crate::i18n::errors::REMOTE_FILE_UNREGISTERED.into());
+        let id = state.device_id.clone();
+        let current = page.request_generation;
+        assert!(!page.apply_connection_snapshot(current, &id, Ok(vec![state]), false, cx));
+        assert!(page.remote_file_entries.is_empty());
+        current
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("empty-state-card").is_some());
+    assert!(cx.debug_bounds("rf-rename-0").is_none());
+    // 这里只验证按钮派发新请求，关闭测试后端以免外部线程唤醒 GPUI 的确定性调度器。
+    backend.client.system().shutdown();
+    click("rf-retry", cx);
+    page.read_with(cx, |page, _| {
+        assert_eq!(page.request_generation, generation + 1);
+    });
+}
+
+#[gpui::test]
 fn cached_directory_keeps_the_connection_error_and_retry_visible(cx: &mut TestAppContext) {
     let backend = TestBackend::new();
     let (page, cx) = open_page(&backend, cx);

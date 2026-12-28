@@ -64,7 +64,7 @@ fn phone(fixture: &Fixture) -> (
     let transfer = Arc::new(FileTransferEngine::new(root.join("received"), &root));
     transfer.set_inbound_enabled(true);
     let services = Arc::new(ServiceRegistry::default());
-    channel_adapter::register(&services, transfer.clone(), false).unwrap();
+    channel_adapter::register(&services, transfer.clone()).unwrap();
     let clipboard = ClipboardChannelAdapter::register(&services).unwrap();
     let engine = InterconnectEngine::with_registry(
         config, host.clone(), host, DriverSet::default(), services, Arc::new(RoutePolicy::default()),

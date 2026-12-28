@@ -108,36 +108,73 @@ fn single_batch_direct_grant_is_specific_to_the_current_outbound_identity() {
 }
 
 #[test]
-fn json_control_plane_rejects_unknown_modes_and_stale_preferences_without_exposing_credentials() {
+fn typed_profile_controls_and_readonly_snapshot_reject_stale_preferences_without_exposing_credentials() {
     use serde_json::json;
     let fixture = Fixture::new();
     fixture.prepare(DeviceMode::XiaomiPc, ACCOUNT, 4);
     let mac = fixture.prepare(DeviceMode::MacBook, ACCOUNT, 14);
     let runtime = fixture.open();
-    let call = |method: &str, params| runtime.dispatch_daemon_request(&json!({
-        "version": crate::service_api::VERSION, "method": method, "params": params
-    }).to_string());
-    for value in [json!(21), json!("other_pc"), json!("unknown")] {
-        let error = call("config.device_mode.set", json!({"mode": value})).error.unwrap();
-        assert_eq!(error.code, "invalid_params");
+    let call = |method: &str, params| {
+        runtime.dispatch_daemon_request(
+            &json!({
+                "version": crate::service_api::VERSION,
+                "method": method,
+                "params": params
+            })
+            .to_string(),
+        )
+    };
+
+    // JSON v1 写命令与设备档案配置路由均已裁剪，统一返回 unsupported_method。
+    for (method, params) in [
+        ("config.device_mode.set", json!({"mode": "macbook"})),
+        ("config.spoof_as_pad.set", json!({"enabled": false})),
+        (
+            "config.transfer_preferences.set",
+            json!({"mode": "macbook", "preferences": {"prefer_lan": false}}),
+        ),
+        ("config.device_profile.get", json!({})),
+    ] {
+        let response = call(method, params);
+        assert!(!response.ok, "{method}");
+        assert_eq!(response.error.unwrap().code, "unsupported_method", "{method}");
     }
-    let response = call("config.device_mode.set", json!({"mode":"macbook"}));
-    let state = response.result.unwrap();
-    assert_eq!(state["mode"], "macbook");
-    assert_eq!(state["macbook_credentials"], "ready");
-    assert_eq!(state["preferences"]["prevent_wifi_switch"], true);
-    assert!(!state.to_string().contains(ACCOUNT));
-    assert!(!state.to_string().contains(mac.did()));
-    assert!(call("config.spoof_as_pad.set", json!({"enabled": false})).ok);
-    let update = "config.transfer_preferences.set";
-    assert!(!call(update, json!({"mode":"macbook", "preferences":{"prefer_lan":false}})).ok);
-    assert!(!call(update, json!({"mode":"xiaomi_pc", "preferences":state["preferences"]})).ok);
-    assert_eq!(call("config.device_profile.get", json!({})).result.unwrap(), state);
-    assert!(call(update, json!({"mode":"macbook", "preferences":{
-        "prefer_lan":true, "prevent_wifi_switch":false, "allow_cross_network":true
-    }})).ok);
+
+    // 强类型 Runtime 入口校验身份切换、过期偏好拒绝与只读快照脱敏。
+    runtime.set_device_mode(DeviceMode::MacBook).unwrap();
+    let state = runtime.device_profile_state();
+    assert_eq!(state.mode, DeviceMode::MacBook);
+    assert_eq!(state.macbook_credentials, MacBookCredentials::Ready);
+    assert!(state.preferences.prevent_wifi_switch);
+
+    let snapshot = call("ui.full_snapshot", json!({})).result.unwrap();
+    assert_eq!(snapshot["device_profile"]["mode"], "macbook");
+    assert_eq!(snapshot["device_profile"]["macbook_credentials"], "ready");
+    assert_eq!(
+        snapshot["device_profile"]["preferences"]["prevent_wifi_switch"],
+        true
+    );
+    assert!(!snapshot.to_string().contains(ACCOUNT));
+    assert!(!snapshot["device_profile"].to_string().contains(mac.did()));
+
+    runtime.set_spoof_as_pad(false).unwrap();
+    assert!(runtime
+        .set_transfer_preferences(DeviceMode::XiaomiPc, state.preferences)
+        .is_err());
+    assert_eq!(runtime.device_profile_state(), state);
+
+    runtime
+        .set_transfer_preferences(
+            DeviceMode::MacBook,
+            TransferPreferences {
+                prefer_lan: true,
+                prevent_wifi_switch: false,
+                allow_cross_network: true,
+            },
+        )
+        .unwrap();
     assert!(runtime.transfer_preferences().permits_p2p());
-    assert!(call("config.device_mode.set", json!({"mode":"xiaomi_pc"})).ok);
+    runtime.set_device_mode(DeviceMode::XiaomiPc).unwrap();
     runtime.shutdown_daemon_runtime();
 }
 

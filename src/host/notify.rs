@@ -122,12 +122,14 @@ fn register_windows_aumid_identity(data_dir: &std::path::Path) -> anyhow::Result
     fn set_reg_sz(key: HKEY, name: &str, value: &str) -> windows::core::Result<()> {
         let wide_name = to_wide_nul(name);
         let wide_value = to_wide_nul(value);
+        // SAFETY: `wide_value` 为已初始化的 `Vec<u16>`，按字节视图重新切片满足 `u8` 对齐与长度边界要求。
         let bytes = unsafe {
             std::slice::from_raw_parts(
                 wide_value.as_ptr() as *const u8,
                 wide_value.len() * std::mem::size_of::<u16>(),
             )
         };
+        // SAFETY: `key` 为已打开的有效注册表句柄，`wide_name` 与 `bytes` 在同步调用期间保持存活。
         unsafe {
             RegSetValueExW(
                 key,
@@ -142,6 +144,7 @@ fn register_windows_aumid_identity(data_dir: &std::path::Path) -> anyhow::Result
 
     let subkey = to_wide_nul(AUMID_SUBKEY);
     let mut hkey = HKEY::default();
+    // SAFETY: `subkey` 为以 NUL 结尾的有效 UTF-16 切片，`&mut hkey` 为有效输出指针；成功打开的句柄在下方由 `RegCloseKey` 释放。
     unsafe {
         RegCreateKeyExW(
             HKEY_CURRENT_USER,
@@ -160,6 +163,7 @@ fn register_windows_aumid_identity(data_dir: &std::path::Path) -> anyhow::Result
     let icon_uri = icon_path.to_string_lossy();
     let res_name = set_reg_sz(hkey, "DisplayName", crate::i18n::common::app_name());
     let res_icon = set_reg_sz(hkey, "IconUri", &icon_uri);
+    // SAFETY: `hkey` 由上方 `RegCreateKeyExW` 成功打开并独占，此处仅关闭一次。
     unsafe {
         let _ = RegCloseKey(hkey);
     }

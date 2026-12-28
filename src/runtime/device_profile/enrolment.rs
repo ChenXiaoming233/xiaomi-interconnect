@@ -7,7 +7,6 @@ use crate::continuity::identity::{
     cert_enrol::DeviceIdentity,
     profile::LinuxDeviceProfile,
 };
-use crate::host::lock_policy::lock_required;
 use anyhow::{ensure, Context, Result};
 use std::{fs, path::PathBuf, sync::Arc};
 
@@ -98,7 +97,7 @@ impl Runtime {
     /// 仅由“确认向小米申请”操作调用。申请与切换分开，旧电脑服务可以持续运行。
     pub(crate) async fn enrol_new_macbook(self: &Arc<Self>, account_generation: u64) -> Result<()> {
         let (preparation, token, device_name, descriptor) = {
-            let _account = lock_required(&self.account.credential_update, "账号更新事务")?;
+            let _account = self.account.credential_update.lock()?;
             let token = self.current_credential().context("请先登录小米账号")?;
             let preparation = Preparation::begin(self, &token.user_id, account_generation)?;
             (preparation, token, self.device_name(), self.sdk_host.hardware_descriptor())
@@ -118,7 +117,7 @@ impl Runtime {
         }
         let runtime = self.clone();
         tokio::task::spawn_blocking(move || {
-            let _account = lock_required(&runtime.account.credential_update, "账号更新事务")?;
+            let _account = runtime.account.credential_update.lock()?;
             preparation.publish(&runtime, &token.user_id, refreshed)?;
             runtime.account_changed();
             if runtime.device_mode() == DeviceMode::MacBook {

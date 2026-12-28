@@ -14,7 +14,9 @@ use crate::application_events::Domain;
 use crate::host::storage::ClipboardRecord;
 use crate::ipc::client::IpcClient;
 use crate::ipc::framing::{read_frame, write_frame};
-use crate::ipc::protocol::{ClientRole, RpcRequest, RpcResponse, WireMessage};
+use crate::ipc::protocol::{
+    account_rpc, cloud_rpc, system_rpc, ClientRole, RpcResponse, WireMessage,
+};
 use crate::ipc::server::IpcServer;
 use crate::ipc::transport::IpcStream;
 use crate::runtime::{runtime_build_id, Runtime};
@@ -722,10 +724,11 @@ async fn qr_login_disconnect_from_ui_window_close_aborts_daemon_poll() {
         &WireMessage::Request {
             id: 1,
             trace: None,
-            op: RpcRequest::AccountQrLoginStart {
+            op: account_rpc::QrLoginStart {
                 session_id: 99,
                 generation,
-            },
+            }
+            .into(),
         },
     )
     .await
@@ -746,10 +749,11 @@ async fn qr_login_disconnect_from_ui_window_close_aborts_daemon_poll() {
         &WireMessage::Request {
             id: 2,
             trace: None,
-            op: RpcRequest::AccountQrLoginWait {
+            op: account_rpc::QrLoginWait {
                 session_id: 99,
                 generation,
-            },
+            }
+            .into(),
         },
     )
     .await
@@ -894,7 +898,7 @@ async fn out_of_order_cloud_snapshot_commits_ignore_stale_write_seq() {
     // 模拟乱序到达：write_seq=2 先提交，随后 write_seq=1 到达，服务端必须拒绝旧序号覆盖。
     harness
         .ipc
-        .request_async(RpcRequest::CloudSaveSnapshot {
+        .call_async(cloud_rpc::SaveSnapshot {
             uid: "fixture-user".into(),
             generation,
             write_seq: 2,
@@ -904,7 +908,7 @@ async fn out_of_order_cloud_snapshot_commits_ignore_stale_write_seq() {
         .unwrap();
     harness
         .ipc
-        .request_async(RpcRequest::CloudSaveSnapshot {
+        .call_async(cloud_rpc::SaveSnapshot {
             uid: "fixture-user".into(),
             generation,
             write_seq: 1,
@@ -949,7 +953,7 @@ async fn reconnected_ui_client_can_save_cloud_snapshot_after_previous_writes() {
     // 模拟首个 UI 实例已写入到较高序号（如 20）。
     harness
         .ipc
-        .request_async(RpcRequest::CloudSaveSnapshot {
+        .call_async(cloud_rpc::SaveSnapshot {
             uid: "fixture-user".into(),
             generation,
             write_seq: 20,
@@ -968,7 +972,7 @@ async fn reconnected_ui_client_can_save_cloud_snapshot_after_previous_writes() {
     restarted_ui_snapshot.user_id = "fixture-user".into();
     restarted_ui_snapshot.synced_at_ms = 3000;
     second_ipc
-        .request_async(RpcRequest::CloudSaveSnapshot {
+        .call_async(cloud_rpc::SaveSnapshot {
             uid: "fixture-user".into(),
             generation,
             write_seq: 1,
@@ -989,7 +993,7 @@ async fn reconnected_ui_client_can_save_cloud_snapshot_after_previous_writes() {
     stale_old_ui_snapshot.synced_at_ms = 2500;
     harness
         .ipc
-        .request_async(RpcRequest::CloudSaveSnapshot {
+        .call_async(cloud_rpc::SaveSnapshot {
             uid: "fixture-user".into(),
             generation,
             write_seq: 99,
@@ -1110,7 +1114,7 @@ async fn open_mishare_send_rpc_broadcasts_to_connected_ui_and_activates() {
     let expected = vec![PathBuf::from("/tmp/live-send.zip")];
     harness.activated.store(false, Ordering::SeqCst);
     launcher
-        .request_async(RpcRequest::OpenMiShareSend {
+        .call_async(system_rpc::OpenMiShareSend {
             paths: expected.clone(),
         })
         .await

@@ -441,7 +441,7 @@ fn two_stage_pcmanager_mishare_upgrades_over_p2p_with_channel_user_info_and_nfc_
             .is_none());
         assert!(matches!(
             router.routes.get(&conn_id).map(|r| &r.stage),
-            Some(RouteStage::AwaitingP2pServerAvailable(_))
+            Some(RouteStage::Handshaking(AuthPhase::AwaitingP2pServerAvailable(_)))
         ));
 
         // 验证服务端回了加密 Response(status=0, ServerQuery reply)。
@@ -1142,7 +1142,7 @@ fn autonomous_go_server_full_loop_transfers_data_and_releases_guard() {
             .unwrap();
         if matches!(
             router.routes.get(&conn_id).map(|r| &r.stage),
-            Some(RouteStage::AwaitingAckForLocalP2pGo(_))
+            Some(RouteStage::PreparingLocalGo(GoPhase::AwaitingAck(_)))
         ) {
             break;
         }
@@ -1513,7 +1513,7 @@ fn autonomous_go_failure_and_apipa_fall_back_to_client_mode_transfer() {
                 .unwrap();
             if matches!(
                 router.routes.get(&conn_id).map(|r| &r.stage),
-                Some(RouteStage::AwaitingP2pServerAvailable(_))
+                Some(RouteStage::Handshaking(AuthPhase::AwaitingP2pServerAvailable(_)))
             ) {
                 break;
             }
@@ -1974,7 +1974,7 @@ fn preparing_local_p2p_go_inbound_auth_rotates_keys_and_completes_server_session
     let deadline = Instant::now() + Duration::from_secs(5);
     while !matches!(
         router.routes.get(&conn_id).map(|r| &r.stage),
-        Some(RouteStage::PreparingLocalP2pGo(_))
+        Some(RouteStage::PreparingLocalGo(GoPhase::Preparing(_)))
     ) {
         router
             .poll(
@@ -2023,7 +2023,7 @@ fn preparing_local_p2p_go_inbound_auth_rotates_keys_and_completes_server_session
             .is_none());
         assert!(matches!(
             router.routes.get(&conn_id).map(|r| &r.stage),
-            Some(RouteStage::InboundAuth(InboundAuthTarget::PreparingLocalGo(_), _))
+            Some(RouteStage::Handshaking(AuthPhase::InboundAuth(InboundAuthTarget::PreparingLocalGo(_), _)))
         ));
 
         let reply_frame = recv_logical(&mut client_auth);
@@ -2067,7 +2067,7 @@ fn preparing_local_p2p_go_inbound_auth_rotates_keys_and_completes_server_session
         .is_none());
     assert!(matches!(
         router.routes.get(&conn_id).map(|r| &r.stage),
-        Some(RouteStage::PreparingLocalP2pGo(_))
+        Some(RouteStage::PreparingLocalGo(GoPhase::Preparing(_)))
     ));
 
     // 5) 放行后台 Autonomous GO 建组，验证 Response(0) 与 ServerAvailable 均使用新密钥加密。
@@ -2075,7 +2075,7 @@ fn preparing_local_p2p_go_inbound_auth_rotates_keys_and_completes_server_session
     let deadline = Instant::now() + Duration::from_secs(5);
     while !matches!(
         router.routes.get(&conn_id).map(|r| &r.stage),
-        Some(RouteStage::AwaitingAckForLocalP2pGo(_))
+        Some(RouteStage::PreparingLocalGo(GoPhase::AwaitingAck(_)))
     ) {
         router
             .poll(
@@ -2336,7 +2336,7 @@ fn awaiting_ack_for_local_p2p_go_account_pair_rotates_keys_and_completes_server_
     let deadline = Instant::now() + Duration::from_secs(5);
     while !matches!(
         router.routes.get(&conn_id).map(|r| &r.stage),
-        Some(RouteStage::AwaitingAckForLocalP2pGo(_))
+        Some(RouteStage::PreparingLocalGo(GoPhase::AwaitingAck(_)))
     ) {
         router
             .poll(
@@ -2391,7 +2391,7 @@ fn awaiting_ack_for_local_p2p_go_account_pair_rotates_keys_and_completes_server_
             .is_none());
         assert!(matches!(
             router.routes.get(&conn_id).map(|r| &r.stage),
-            Some(RouteStage::InboundAuth(InboundAuthTarget::AwaitingLocalGoAck(_), _))
+            Some(RouteStage::Handshaking(AuthPhase::InboundAuth(InboundAuthTarget::AwaitingLocalGoAck(_), _)))
         ));
 
         let reply_frame = recv_logical(&mut client_auth);

@@ -1,9 +1,9 @@
-use super::{client::SettingsApi, AppClient, AppResult, SettingsState};
+use super::{client::SettingsApi, AppResult, SettingsState};
 use super::{
     AppError, DeviceJoinCode, DeviceMode, NetworkAdvancedSettings, TransferPreferences,
     WifiDirectMode,
 };
-use crate::ipc::protocol::{BoolSettingKey, RpcRequest, RpcResponse};
+use crate::ipc::protocol::{settings_rpc, BoolSettingKey};
 use std::path::PathBuf;
 
 /// 剪贴板历史保留时长可选秒数列表（文案经 `retention_label` 按当前语言动态派生）。
@@ -18,16 +18,12 @@ macro_rules! bool_setters {
     ($($name:ident => ($key:ident, $command:ident)),+ $(,)?) => {
         $(pub(crate) async fn $name(&self, value: bool) -> AppResult<()> {
             if let Some(ipc) = self.0.ipc_client() {
-                return match ipc
-                    .request_async(RpcRequest::SettingsSetBool {
+                return ipc
+                    .call_async(settings_rpc::SetBool {
                         key: BoolSettingKey::$key,
                         value,
                     })
-                    .await?
-                {
-                    RpcResponse::Unit => Ok(()),
-                    _ => Err(AppClient::unexpected_ipc_response()),
-                };
+                    .await;
             }
             self.0.run(move |rt| Ok(rt.$command(value)?)).await
         })+
@@ -37,9 +33,9 @@ macro_rules! bool_setters {
 impl SettingsApi<'_> {
     pub(crate) fn snapshot(&self) -> SettingsState {
         if let Some(ipc) = self.0.ipc_client() {
-            return match ipc.request_blocking(RpcRequest::SettingsSnapshot) {
-                Ok(RpcResponse::SettingsState(state)) => state,
-                _ => SettingsState {
+            return ipc
+                .call_blocking(settings_rpc::Snapshot)
+                .unwrap_or_else(|_| SettingsState {
                     device_profile: Default::default(),
                     device_name: crate::paths::platform_name().into(),
                     notifications_enabled: true,
@@ -54,8 +50,7 @@ impl SettingsApi<'_> {
                     clipboard_sync_enabled: true,
                     mishare_save_dir: ipc.mishare_save_dir().to_string_lossy().into_owned(),
                     language: ipc.language(),
-                },
-            };
+                });
         }
         let rt = self
             .0
@@ -104,13 +99,16 @@ impl SettingsApi<'_> {
     /// 必须由用户单独确认。没有凭据时选中身份、保存偏好或展示二维码都不会调用此操作。
     pub(crate) async fn enrol_new_macbook(&self, account_generation: u64) -> AppResult<()> {
         if let Some(ipc) = self.0.ipc_client() {
-            return match ipc.request_async(RpcRequest::SettingsEnrolNewMacbook { account_generation }).await? {
-                RpcResponse::Unit => Ok(()),
-                _ => Err(AppClient::unexpected_ipc_response()),
-            };
+            return ipc
+                .call_async(settings_rpc::EnrolNewMacbook { account_generation })
+                .await;
         }
         let runtime = self.0.active_runtime()?.clone();
         crate::host::async_rt::spawn(async move {
+            let _permit = crate::host::slow_io::acquire_slow_permit(
+                crate::host::slow_io::SlowSubsystem::CloudHttp,
+            )
+            .await;
             runtime.enrol_new_macbook(account_generation).await
         }).await.map_err(|_| AppError::Cancelled)?
             .map_err(|_| AppError::Internal("macbook_enrolment_failed".into()))
@@ -118,10 +116,7 @@ impl SettingsApi<'_> {
 
     pub(crate) async fn device_join_code(&self) -> AppResult<DeviceJoinCode> {
         if let Some(ipc) = self.0.ipc_client() {
-            return match ipc.request_async(RpcRequest::SettingsDeviceJoinCode).await? {
-                RpcResponse::DeviceJoinCode(code) => Ok(code),
-                _ => Err(AppClient::unexpected_ipc_response()),
-            };
+            return ipc.call_async(settings_rpc::DeviceJoinCode).await;
         }
         self.0.run(|rt| rt.device_join_code()
             .map_err(|_| AppError::Internal("join_code_unavailable".into()))).await
@@ -129,10 +124,7 @@ impl SettingsApi<'_> {
 
     pub(crate) async fn is_join_code_current(&self, scope: [u8; 32]) -> AppResult<bool> {
         if let Some(ipc) = self.0.ipc_client() {
-            return match ipc.request_async(RpcRequest::SettingsCheckJoinCode { scope }).await? {
-                RpcResponse::Bool(current) => Ok(current),
-                _ => Err(AppClient::unexpected_ipc_response()),
-            };
+            return ipc.call_async(settings_rpc::CheckJoinCode { scope }).await;
         }
         self.0.run(move |rt| Ok(rt.is_join_code_current(scope))).await
     }
@@ -140,10 +132,7 @@ impl SettingsApi<'_> {
     /// 仅切换已有凭据，失败时保留原身份。
     pub(crate) async fn set_device_mode(&self, mode: DeviceMode) -> AppResult<()> {
         if let Some(ipc) = self.0.ipc_client() {
-            return match ipc.request_async(RpcRequest::SettingsSetDeviceMode { mode }).await? {
-                RpcResponse::Unit => Ok(()),
-                _ => Err(AppClient::unexpected_ipc_response()),
-            };
+            return ipc.call_async(settings_rpc::SetDeviceMode { mode }).await;
         }
         self.0.run(move |rt| {
             rt.set_device_mode(mode).map_err(|err| {
@@ -166,10 +155,9 @@ impl SettingsApi<'_> {
         &self, mode: DeviceMode, preferences: TransferPreferences,
     ) -> AppResult<()> {
         if let Some(ipc) = self.0.ipc_client() {
-            return match ipc.request_async(RpcRequest::SettingsSetTransferPreferences { mode, preferences }).await? {
-                RpcResponse::Unit => Ok(()),
-                _ => Err(AppClient::unexpected_ipc_response()),
-            };
+            return ipc
+                .call_async(settings_rpc::SetTransferPreferences { mode, preferences })
+                .await;
         }
         self.0.run(move |rt| Ok(rt.set_transfer_preferences(mode, preferences)?)).await
     }
@@ -181,13 +169,9 @@ impl SettingsApi<'_> {
         direct_mode: WifiDirectMode,
     ) -> AppResult<()> {
         if let Some(ipc) = self.0.ipc_client() {
-            return match ipc
-                .request_async(RpcRequest::SettingsSetWifiDirectMode { mode, direct_mode })
-                .await?
-            {
-                RpcResponse::Unit => Ok(()),
-                _ => Err(AppClient::unexpected_ipc_response()),
-            };
+            return ipc
+                .call_async(settings_rpc::SetWifiDirectMode { mode, direct_mode })
+                .await;
         }
         self.0
             .run(move |rt| Ok(rt.set_wifi_direct_mode(mode, direct_mode)?))
@@ -201,13 +185,9 @@ impl SettingsApi<'_> {
         advanced: NetworkAdvancedSettings,
     ) -> AppResult<()> {
         if let Some(ipc) = self.0.ipc_client() {
-            return match ipc
-                .request_async(RpcRequest::SettingsSetNetworkAdvanced { mode, advanced })
-                .await?
-            {
-                RpcResponse::Unit => Ok(()),
-                _ => Err(AppClient::unexpected_ipc_response()),
-            };
+            return ipc
+                .call_async(settings_rpc::SetNetworkAdvanced { mode, advanced })
+                .await;
         }
         self.0
             .run(move |rt| Ok(rt.set_network_advanced_settings(mode, advanced)?))
@@ -216,13 +196,9 @@ impl SettingsApi<'_> {
 
     pub(crate) async fn set_history_ttl(&self, value: i32) -> AppResult<()> {
         if let Some(ipc) = self.0.ipc_client() {
-            return match ipc
-                .request_async(RpcRequest::SettingsSetHistoryTtl { seconds: value })
-                .await?
-            {
-                RpcResponse::Unit => Ok(()),
-                _ => Err(AppClient::unexpected_ipc_response()),
-            };
+            return ipc
+                .call_async(settings_rpc::SetHistoryTtl { seconds: value })
+                .await;
         }
         self.0
             .run(move |rt| Ok(rt.set_clipboard_history_ttl(value)?))
@@ -231,26 +207,16 @@ impl SettingsApi<'_> {
 
     pub(crate) async fn set_device_name(&self, name: String) -> AppResult<()> {
         if let Some(ipc) = self.0.ipc_client() {
-            return match ipc
-                .request_async(RpcRequest::SettingsSetDeviceName { name })
-                .await?
-            {
-                RpcResponse::Unit => Ok(()),
-                _ => Err(AppClient::unexpected_ipc_response()),
-            };
+            return ipc.call_async(settings_rpc::SetDeviceName { name }).await;
         }
         self.0.run(move |rt| Ok(rt.set_device_name(&name)?)).await
     }
 
     pub(crate) async fn set_mishare_save_dir(&self, path: PathBuf) -> AppResult<()> {
         if let Some(ipc) = self.0.ipc_client() {
-            return match ipc
-                .request_async(RpcRequest::SettingsSetMishareSaveDir { path })
-                .await?
-            {
-                RpcResponse::Unit => Ok(()),
-                _ => Err(AppClient::unexpected_ipc_response()),
-            };
+            return ipc
+                .call_async(settings_rpc::SetMishareSaveDir { path })
+                .await;
         }
         self.0
             .run(move |rt| Ok(rt.set_mishare_save_dir(&path)?))
@@ -262,13 +228,7 @@ impl SettingsApi<'_> {
         language: crate::i18n::LanguagePreference,
     ) -> AppResult<()> {
         if let Some(ipc) = self.0.ipc_client() {
-            return match ipc
-                .request_async(RpcRequest::SettingsSetLanguage { language })
-                .await?
-            {
-                RpcResponse::Unit => Ok(()),
-                _ => Err(AppClient::unexpected_ipc_response()),
-            };
+            return ipc.call_async(settings_rpc::SetLanguage { language }).await;
         }
         self.0.run(move |rt| Ok(rt.set_language(language)?)).await
     }

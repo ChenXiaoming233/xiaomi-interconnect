@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 
 use crate::host::storage::ClipboardRecord;
-use crate::runtime::control_plane::snapshot::{
+use crate::runtime::radio_diagnostics::{
     ServiceApiSnapshot, UiNotificationHistoryItem, UiP2pLastJoin, UiP2pSnapshot,
     UiRecentAppSnapshot,
 };

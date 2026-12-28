@@ -43,7 +43,7 @@ pub struct BleView {
 impl BleView {
     /// 从强类型 [`ServiceApiSnapshot`] 构造 BLE 状态视图。
     pub(crate) fn from_typed_snapshot(snapshot: &ServiceApiSnapshot) -> Self {
-        use crate::bluetooth::capabilities::{BleCapabilities, BleStatus};
+        use crate::host::ble_capabilities::{BleCapabilities, BleStatus};
         let (state, reason, adapter, caps) = match &snapshot.ble {
             BleStatus::Unsupported { reason } => (
                 "unsupported".to_owned(),

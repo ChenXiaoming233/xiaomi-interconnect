@@ -14,14 +14,13 @@ use interconnect_core::driver_api::{
     ConnectionAdmission, GattConnection, GattConnector, GattPeripheralSession, GattServiceConfig,
 };
 use objc2::rc::{Retained, autoreleasepool};
-use objc2::runtime::{AnyClass, AnyObject, NSObject};
+use objc2::runtime::{AnyObject, NSObject};
 use objc2::{AnyThread, DefinedClass, define_class, msg_send};
 use objc_util::{
     CB_MANAGER_STATE_POWERED_OFF, CB_MANAGER_STATE_POWERED_ON, CB_MANAGER_STATE_RESETTING,
     CB_MANAGER_STATE_UNAUTHORIZED, CB_MANAGER_STATE_UNKNOWN, CB_MANAGER_STATE_UNSUPPORTED,
-    KEY_INIT_SHOW_POWER_ALERT, SendObj, nsdictionary_from_pairs, nsnumber_from_bool, nsstring,
+    SendObj, cb_init_central_manager, cb_set_delegate, cb_state,
 };
-use std::ptr;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::{OnceCell, watch};
@@ -86,7 +85,8 @@ define_class!(
             if central.is_null() {
                 return;
             }
-            let state: isize = unsafe { msg_send![central, state] };
+            // SAFETY: CoreBluetooth 在状态观察器专属 GCD 串行队列回调此方法，`central` 非空有效。
+            let state = unsafe { cb_state(central) };
             self.ivars().publish_state(state);
         }
     }
@@ -118,28 +118,13 @@ impl AdapterStateObserver {
 
         let (manager, delegate) = autoreleasepool(|_| -> Result<(SendObj, SendObj)> {
             let this = AdapterStateDelegate::alloc().set_ivars(shared.clone());
+            // SAFETY: `this` 为已设置 ivars 的有效 `Allocated<AdapterStateDelegate>`，调用父类 `init` 遵循 Create Rule。
             let delegate: Retained<AdapterStateDelegate> = unsafe { msg_send![super(this), init] };
-            let delegate_obj = SendObj::new(unsafe { Retained::cast_unchecked(delegate) });
-
-            let key = nsstring(KEY_INIT_SHOW_POWER_ALERT);
-            let value = nsnumber_from_bool(false);
-            let options = nsdictionary_from_pairs(&[(&*key, &*value)]);
-
-            let cls = AnyClass::get(c"CBCentralManager")
-                .ok_or_else(|| anyhow::anyhow!("CoreBluetooth CBCentralManager 类不可用"))?;
-            let manager: Option<Retained<AnyObject>> = unsafe {
-                let alloc: *mut AnyObject = msg_send![cls, alloc];
-                let raw: *mut AnyObject = msg_send![
-                    alloc,
-                    initWithDelegate: delegate_obj.as_ref(),
-                    queue: &*queue,
-                    options: &*options
-                ];
-                Retained::from_raw(raw)
-            };
-            let manager =
-                manager.ok_or_else(|| anyhow::anyhow!("初始化只读 CBCentralManager 失败"))?;
-            Ok((SendObj::new(manager), delegate_obj))
+            // SAFETY: `AdapterStateDelegate` 继承自 `NSObject`，可安全向上转型为 `AnyObject`。
+            let erased = unsafe { Retained::cast_unchecked(delegate) };
+            let delegate_obj = SendObj::new(erased);
+            let manager = cb_init_central_manager(&delegate_obj, &queue)?;
+            Ok((manager, delegate_obj))
         })?;
 
         Ok(Arc::new(Self {
@@ -176,8 +161,8 @@ impl Drop for AdapterStateObserver {
         let manager = self.manager.clone();
         self.queue.exec_sync(move || {
             autoreleasepool(|_| {
-                let nil: *const AnyObject = ptr::null();
-                let _: () = unsafe { msg_send![manager.as_ref(), setDelegate: nil] };
+                // SAFETY: 当前闭包在状态观察器专属 GCD 串行队列的 `autoreleasepool` 内执行，`manager` 有效。
+                unsafe { cb_set_delegate(manager.as_ref(), None) };
             });
         });
     }

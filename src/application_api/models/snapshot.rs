@@ -113,6 +113,7 @@ states! {
     }
     Clipboard(ClipboardState) {
         history: SharedList<ClipboardItemView>, history_more: bool,
+        history_clearable_count: usize, history_has_favorites: bool,
     }
     Transfer(TransferState) { transfers: SharedList<MiShareTransferView>, }
     Notification(NotificationState) {
@@ -165,6 +166,8 @@ impl Default for AppSnapshot {
             devices: Vec::new().into(),
             history: Vec::new().into(),
             history_more: false,
+            history_clearable_count: 0,
+            history_has_favorites: false,
             transfers: Vec::new().into(),
             notifications: Vec::new().into(),
             notifications_more: false,

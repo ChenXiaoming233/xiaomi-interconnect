@@ -216,6 +216,7 @@ fn enable_system_dark_menus() {
     const SET_PREFERRED_APP_MODE: usize = 135;
     const FLUSH_MENU_THEMES: usize = 136;
 
+    // SAFETY: `uxtheme.dll` 为系统核心 DLL，序号 135/136 自 Windows 10 1809 起对应 `SetPreferredAppMode(i32) -> i32` 与 `FlushMenuThemes()` 的 `extern "system"` 签名；仅在进程初始化主线程调用一次。
     unsafe {
         let Ok(uxtheme) = LoadLibraryA(s!("uxtheme.dll")) else {
             return;

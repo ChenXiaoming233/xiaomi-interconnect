@@ -29,7 +29,7 @@ fn optimize_gui_process_memory_and_gpu() {
 }
 
 fn local_build_id() -> &'static str {
-    option_env!("CLIPBOARD_SYNC_BUILD_ID").unwrap_or(env!("CARGO_PKG_VERSION"))
+    option_env!("INTERCONNECT_BUILD_ID").unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
 /// 当前 `--ui` 进程是否处于仅 Debug 构建允许的开发挂载模式（`--dev-attach`）。
@@ -300,8 +300,8 @@ fn open_mishare_confirm_window_in_app(
                     }
                     if let (Some(prompt_id), Some(client)) = (&prompt_id_close, &client_close) {
                         if let Some(ipc) = client.ipc_client() {
-                            let _ = ipc.request_blocking(
-                                crate::ipc::protocol::RpcRequest::TransferReplyReceivePrompt {
+                            let _ = ipc.call_blocking(
+                                crate::ipc::protocol::transfer_rpc::ReplyReceivePrompt {
                                     prompt_id: prompt_id.clone(),
                                     accepted: false,
                                 },
@@ -599,7 +599,7 @@ pub(crate) fn run_ui_process(data_dir: PathBuf, dev_attach: bool) {
         app.on_open_urls(move |urls| {
             if let Some(paths) = crate::host::finder_send::consume_urls(&urls) {
                 if let Some(ipc) = open_url_ipc.as_ref() {
-                    ipc.send_unawaited(crate::ipc::protocol::RpcRequest::OpenMiShareSend { paths });
+                    ipc.send_unawaited(crate::ipc::protocol::system_rpc::OpenMiShareSend { paths });
                 }
             }
         });

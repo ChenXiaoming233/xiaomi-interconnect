@@ -26,6 +26,7 @@ use windows::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN, SOCKADDR_INET};
 pub(super) fn snapshot_primary_network() -> Option<PrimaryNetworkSnapshot> {
     let handle = native::open_handle().ok()?;
     let snapshot = capture_primary_network_with_handle(handle);
+    // SAFETY: `handle` 由本函数通过 `native::open_handle()` 打开并独占，所有查询已完成，此处仅关闭一次。
     unsafe {
         let _ = WlanCloseHandle(handle, None);
     }
@@ -121,6 +122,7 @@ pub(super) fn hosted_virtual_go_frequency_mhz(interface_hint: &str) -> Option<u3
         native::bss_frequency_mhz(handle, &target.guid)
             .or_else(|| query_interface_channel_frequency_mhz(handle, &target.guid))
     })();
+    // SAFETY: `handle` 由本函数通过 `native::open_handle()` 打开并独占，所有查询已完成，此处仅关闭一次。
     unsafe {
         let _ = WlanCloseHandle(handle, None);
     }
@@ -151,6 +153,7 @@ fn query_default_ipv4_route() -> Option<RouteInfo> {
     };
     let mut best_route = MIB_IPFORWARD_ROW2::default();
     let mut best_source = SOCKADDR_INET::default();
+    // SAFETY: `dest`、`best_route` 与 `best_source` 均为已初始化的栈变量指针，同步调用不保留借用。
     let status = unsafe {
         GetBestRoute2(
             None,
@@ -167,13 +170,14 @@ fn query_default_ipv4_route() -> Option<RouteInfo> {
     }
 
     let mut route_guid = GUID::zeroed();
-    let interface_id = if unsafe {
-        ConvertInterfaceLuidToGuid(&best_route.InterfaceLuid, &mut route_guid)
-    } == ERROR_SUCCESS
-    {
+    // SAFETY: `&best_route.InterfaceLuid` 与 `&mut route_guid` 均为有效已初始化栈变量指针。
+    let converted = unsafe { ConvertInterfaceLuidToGuid(&best_route.InterfaceLuid, &mut route_guid) };
+    let interface_id = if converted == ERROR_SUCCESS {
         native::guid_to_string(&route_guid)
     } else {
-        format!("luid:{}", unsafe { best_route.InterfaceLuid.Value })
+        // SAFETY: `NET_LUID_LH` 联合体中 `Value` 为 64 位整数视图，`GetBestRoute2` 已写入有效 LUID。
+        let luid_val = unsafe { best_route.InterfaceLuid.Value };
+        format!("luid:{luid_val}")
     };
 
     let gateway = extract_ipv4_from_sockaddr_inet(&best_route.NextHop)
@@ -189,10 +193,12 @@ fn query_default_ipv4_route() -> Option<RouteInfo> {
 
 /// 从 `SOCKADDR_INET` 联合体中提取 IPv4 地址；非 IPv4 族返回 `None`。
 fn extract_ipv4_from_sockaddr_inet(addr: &SOCKADDR_INET) -> Option<Ipv4Addr> {
+    // SAFETY: `si_family` 为 `SOCKADDR_INET` 联合体所有变体的公共首字段，可直接读取地址族。
     let family = unsafe { addr.si_family };
     if family != AF_INET {
         return None;
     }
+    // SAFETY: 已验证地址族为 `AF_INET`，按 `Ipv4` 变体读取 `S_addr` 合法。
     let raw = unsafe { addr.Ipv4.sin_addr.S_un.S_addr };
     Some(Ipv4Addr::from(raw.to_ne_bytes()))
 }
@@ -201,6 +207,7 @@ fn extract_ipv4_from_sockaddr_inet(addr: &SOCKADDR_INET) -> Option<Ipv4Addr> {
 fn query_interface_channel_frequency_mhz(handle: HANDLE, guid: &GUID) -> Option<u32> {
     let mut size = 0u32;
     let mut data: *mut core::ffi::c_void = std::ptr::null_mut();
+    // SAFETY: `handle` 与 `guid` 在调用期间有效，`size` 与 `data` 为有效输出指针；非空 `data` 在下方释放。
     let code = unsafe {
         WlanQueryInterface(
             handle,
@@ -214,11 +221,14 @@ fn query_interface_channel_frequency_mhz(handle: HANDLE, guid: &GUID) -> Option<
     };
     if code != ERROR_SUCCESS.0 || data.is_null() || size < 4 {
         if !data.is_null() {
+            // SAFETY: `data` 由 `WlanQueryInterface` 分配且非空，异常路径释放一次防泄漏。
             unsafe { WlanFreeMemory(data) };
         }
         return None;
     }
+    // SAFETY: 已确认返回 `ERROR_SUCCESS`、`data` 非空且 `size >= 4`，该操作码返回 32 位信道号。
     let channel = unsafe { *(data as *const u32) };
+    // SAFETY: `data` 由本次 `WlanQueryInterface` 分配，读取完成后仅释放一次。
     unsafe { WlanFreeMemory(data) };
     channel_number_to_frequency_mhz(channel)
 }
@@ -243,6 +253,7 @@ pub(super) fn interface_guid_for_ipv4(ip: Ipv4Addr) -> Option<String> {
         Value: adapter.interface_luid,
     };
     let mut guid = GUID::zeroed();
+    // SAFETY: `&luid` 与 `&mut guid` 均为有效已初始化栈变量指针。
     if unsafe { ConvertInterfaceLuidToGuid(&luid, &mut guid) } == ERROR_SUCCESS {
         Some(native::guid_to_string(&guid))
     } else {

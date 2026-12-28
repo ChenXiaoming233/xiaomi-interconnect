@@ -865,7 +865,7 @@ fn type4_lan_p2p_cast_takeover_recovers_after_peer_aborts_first_attempt_during_p
             panic!(
                 "首轮被对端拆链后，第 2 次同网 52020 拦截必须触发第 2 轮反向 WLAN 接管: {err}; cast_state={:?}; last_error={:?}; live_lease={}",
                 runtime.plugin_host.cast.current_state_for(&phone_id.to_string()),
-                runtime.last_error.lock().unwrap().clone(),
+                runtime.last_error.lock().clone(),
                 runtime.plugin_host.mirror_cast.has_live_signaling_lease_for(&phone_id.to_string()),
             )
         });

@@ -11,6 +11,7 @@ use crate::gpui_app::components::{
 use crate::gpui_app::theme::ThemePalette;
 use crate::gpui_app::views::page::PageEvent;
 use crate::gpui_app::workspace::ControlTab;
+use crate::i18n::{current_locale, tr, Locale};
 use gpui::{
     div, prelude::*, px, svg, Context, Div, ExternalPaths, FontWeight, Role, StyleRefinement,
 };
@@ -27,30 +28,44 @@ impl MiShareView {
         let visible = targets.visible();
         if visible.is_empty() {
             if !snapshot.cross_device_flow_enabled {
-                return ui_empty_device_card("跨设备流转已关闭", "开启后即可发现附近设备", palette)
-                    .child(
-                        ui_button(
-                            "mishare-enable-flow",
-                            "前往设置",
-                            ButtonVariant::Subtle,
-                            ButtonSize::Sm,
-                            palette,
-                        )
-                        .debug_selector(|| "mishare-open-settings".into())
-                        .on_click(cx.listener(|_, _, window, cx| {
-                            cx.emit(PageEvent::OpenControl(
-                                ControlTab::Interconnect,
-                                window.window_handle(),
-                            ));
-                        })),
-                    );
+                return ui_empty_device_card(
+                    tr("跨设备流转已关闭", "Cross-Device Flow Is Off"),
+                    tr("开启后即可发现附近设备", "Turn on to discover nearby devices"),
+                    palette,
+                )
+                .child(
+                    ui_button(
+                        "mishare-enable-flow",
+                        tr("前往设置", "Settings"),
+                        ButtonVariant::Subtle,
+                        ButtonSize::Sm,
+                        palette,
+                    )
+                    .debug_selector(|| "mishare-open-settings".into())
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        cx.emit(PageEvent::OpenControl(
+                            ControlTab::Interconnect,
+                            window.window_handle(),
+                        ));
+                    })),
+                );
             }
             let hint = if snapshot.devices.is_empty() {
-                "请确认设备已开启 Wi-Fi 和蓝牙"
+                tr(
+                    "请确认设备已开启 Wi-Fi 和蓝牙",
+                    "Make sure Wi-Fi and Bluetooth are enabled on your devices",
+                )
             } else {
-                "当前发现的设备不支持文件互传"
+                tr(
+                    "当前发现的设备不支持文件互传",
+                    "Discovered devices do not support MiShare",
+                )
             };
-            return ui_empty_device_card("未发现可投送设备", hint, palette);
+            return ui_empty_device_card(
+                tr("未发现可投送设备", "No Available Devices"),
+                hint,
+                palette,
+            );
         }
 
         let has_pending = !self.pending_send_files.is_empty();
@@ -65,9 +80,17 @@ impl MiShareView {
                 let button = send_button(idx, pending, has_pending, direct, device.connected(), palette);
                 ui_device_card(idx, device, button, scale, palette)
             };
+            let dev_name = device.display_name();
             card.id(("mishare-target", idx))
                 .role(Role::Button)
-                .aria_label(if direct { format!("直连发送文件到{}，可能暂时断网", device.name) } else { format!("发送文件到{}", device.name) })
+                .aria_label(match (current_locale(), direct) {
+                    (Locale::ZhCn, true) => format!("直连发送文件到{dev_name}，可能暂时断网"),
+                    (Locale::EnUs, true) => {
+                        format!("Send files directly to {dev_name}. Wi-Fi may disconnect temporarily.")
+                    }
+                    (Locale::ZhCn, false) => format!("发送文件到{dev_name}"),
+                    (Locale::EnUs, false) => format!("Send files to {dev_name}"),
+                })
                 .drag_over::<ExternalPaths>(move |style, _, _, _| drop_highlight(style, palette))
                 .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
                     this.pending_send_files.clear();
@@ -134,7 +157,11 @@ impl MiShareView {
                             .size(px(16.0))
                             .text_color(palette.text_secondary),
                     )
-                    .child(if direct { "将文件拖到设备上直连发送" } else { "将文件拖到设备上发送" }),
+                    .child(if direct {
+                        tr("将文件拖到设备上直连发送", "Drop files onto a device to send directly")
+                    } else {
+                        tr("将文件拖到设备上发送", "Drop files onto a device to send")
+                    }),
             )
             .child(grid)
     }
@@ -205,5 +232,11 @@ fn send_button(
                     icon.group_hover("mishare-device", move |style| style.text_color(accent))
                 }),
         )
-        .child(if pending { "发送中…" } else if direct { "直连发送" } else { "发送" })
+        .child(if pending {
+            tr("发送中…", "Sending…")
+        } else if direct {
+            tr("直连发送", "Send Directly")
+        } else {
+            tr("发送", "Send")
+        })
 }

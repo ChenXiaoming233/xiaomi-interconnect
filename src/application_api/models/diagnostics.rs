@@ -207,15 +207,9 @@ impl BleView {
         }
     }
 
-    /// 状态的中文标签（未知状态原样返回）。
+    /// 状态标签（未知状态原样返回）。
     pub fn state_label(&self) -> &str {
-        match self.state.as_str() {
-            "running" => "运行中",
-            "not_started" => "未启动",
-            "unsupported" => "平台/硬件不支持",
-            "failed" => "启动失败",
-            other => other,
-        }
+        crate::i18n::device::ble_state_label(&self.state).unwrap_or(self.state.as_str())
     }
 
     /// 供「复制诊断」使用的机器可读摘要。
@@ -297,18 +291,6 @@ impl P2pJoinView {
 
     pub fn succeeded(&self) -> bool {
         self.result == "ok"
-    }
-
-    /// 结果为中文短语；`ok` 返回「成功」。
-    pub fn result_label(&self) -> &'static str {
-        match self.result.as_str() {
-            "ok" => "成功",
-            "scan_miss" => "未发现网络",
-            "auth_failed" => "密钥错误",
-            "connect_timeout" => "连接超时",
-            "no_dhcp_lease" => "未获取地址",
-            _ => "已中止",
-        }
     }
 }
 
@@ -514,23 +496,27 @@ impl P2pView {
         }
     }
 
-    /// 五态无线并发能力中文标签。
+    /// 五态无线并发能力标签。
     pub fn capability_state_label(state: &str) -> &'static str {
         match state.trim().to_ascii_lowercase().as_str() {
-            "verified" => "实测可用",
-            "advertised" => "驱动声明支持",
-            "unstable" => "不稳定（已降级）",
-            "unsupported" => "不支持",
-            _ => "未探测",
+            "verified" => crate::i18n::tr("实测可用", "Verified"),
+            "advertised" => crate::i18n::tr("驱动声明支持", "Driver Advertised"),
+            "unstable" => crate::i18n::tr("不稳定（已降级）", "Unstable (Degraded)"),
+            "unsupported" => crate::i18n::tr("不支持", "Unsupported"),
+            _ => crate::i18n::tr("未探测", "Not Probed"),
         }
     }
 
-    /// 核心网络与直连模式的中文标签。
+    /// 核心网络与直连模式标签。
     pub fn direct_mode_label(mode: WifiDirectMode) -> &'static str {
         match mode {
-            WifiDirectMode::LanOnly => "仅使用局域网",
-            WifiDirectMode::ConcurrentOnly => "智能连接（不断网）",
-            WifiDirectMode::AllowSwitch => "允许切换网络",
+            WifiDirectMode::LanOnly => crate::i18n::tr("仅使用局域网", "LAN Only"),
+            WifiDirectMode::ConcurrentOnly => {
+                crate::i18n::tr("智能连接（不断网）", "Smart Connect (Keep Wi-Fi)")
+            }
+            WifiDirectMode::AllowSwitch => {
+                crate::i18n::tr("允许切换网络", "Allow Network Switch")
+            }
         }
     }
 
@@ -551,7 +537,7 @@ impl P2pView {
             "pcie" => Some("PCIe"),
             "usb" => Some("USB"),
             "sdio" => Some("SDIO"),
-            "integrated" => Some("集成"),
+            "integrated" => Some(crate::i18n::tr("集成", "Integrated")),
             _ => Some(self.bus_type.trim()),
         };
         match (vendor, bus) {
@@ -562,36 +548,37 @@ impl P2pView {
         }
     }
 
-    /// 当前通信路径的中文标签（经由单源 `ActiveDiagnosticPath` 解析）。
+    /// 当前通信路径标签（经由单源 `ActiveDiagnosticPath` 解析）。
     pub fn active_path_label(&self) -> &'static str {
         crate::host::device_profile::ActiveDiagnosticPath::parse(&self.active_path)
             .unwrap_or(crate::host::device_profile::ActiveDiagnosticPath::Idle)
             .label()
     }
 
-    /// 两阶段自检验证分级中文标签（经由单源 `WifiSelfTestGrade` 解析）。
+    /// 两阶段自检验证分级标签（经由单源 `WifiSelfTestGrade` 解析）。
     pub fn self_test_grade_label(&self) -> &'static str {
         if let Some(grade) = self.self_test.parsed_grade() {
             return grade.label();
         }
         match self.self_test.phase {
-            WifiSelfTestPhase::Idle => "未执行",
-            WifiSelfTestPhase::RunningStage1 => "正在执行基础静态检测",
-            WifiSelfTestPhase::Stage1Ready => "静态环境检查通过",
-            WifiSelfTestPhase::RunningStage2 => "正在执行受控并发实测",
-            WifiSelfTestPhase::Completed => "已完成",
-            WifiSelfTestPhase::Cancelled => "已取消",
-            WifiSelfTestPhase::Failed => "检测未通过",
+            WifiSelfTestPhase::Idle => crate::i18n::tr("未执行", "Not Run"),
+            WifiSelfTestPhase::RunningStage1 => {
+                crate::i18n::tr("正在执行基础静态检测", "Running Stage 1 static check")
+            }
+            WifiSelfTestPhase::Stage1Ready => {
+                crate::i18n::tr("静态环境检查通过", "Stage 1 check passed")
+            }
+            WifiSelfTestPhase::RunningStage2 => {
+                crate::i18n::tr("正在执行受控并发实测", "Running Stage 2 live test")
+            }
+            WifiSelfTestPhase::Completed => crate::i18n::tr("已完成", "Completed"),
+            WifiSelfTestPhase::Cancelled => crate::i18n::tr("已取消", "Cancelled"),
+            WifiSelfTestPhase::Failed => crate::i18n::tr("检测未通过", "Check Failed"),
         }
     }
 
     pub fn state_label(&self) -> &str {
-        match self.state.as_str() {
-            "ready" => "后端可用",
-            "unsupported" => "平台/硬件不支持",
-            "failed" => "探测失败",
-            _ => "未探测",
-        }
+        crate::i18n::device::p2p_state_label(&self.state)
     }
 
     pub fn is_ready(&self) -> bool {
@@ -609,77 +596,39 @@ impl P2pView {
     }
 
     pub fn preference_label(&self) -> &'static str {
-        match self.preference.as_str() {
-            "always" => "始终",
-            "never" => "从不",
-            _ => "自动（同网不升级）",
-        }
+        crate::i18n::device::p2p_preference_label(&self.preference)
     }
 
     /// 「声明 P2P 介质」行的取值，附带不声明的原因。
     pub fn advertised_medium_label(&self) -> String {
-        if self.advertised_medium {
-            return "是".to_owned();
-        }
-        match self.state.as_str() {
-            _ if self.preference == "never" => "否（已禁用）".to_owned(),
-            "unsupported" => "否（平台不支持）".to_owned(),
-            "failed" => "否（探测失败）".to_owned(),
-            "ready" if self.preference == "auto" && self.lan_peer => {
-                "否（同网直连）".to_owned()
-            }
-            "ready" if self.preference == "auto" => "否".to_owned(),
-            "ready" => "否".to_owned(),
-            _ => "否（未探测）".to_owned(),
-        }
+        crate::i18n::device::p2p_advertised_medium_label(
+            self.advertised_medium,
+            &self.state,
+            &self.preference,
+            self.lan_peer,
+        )
+        .to_owned()
     }
 
-    /// `5 GHz（信道 149）`；未知时 `—`。
+    /// `5 GHz（信道 149）` / `5 GHz (Ch 149)`；未知时 `—`。
     pub fn channel_label(&self) -> String {
-        let mhz = self.wifi_frequency;
-        if mhz < 2400 {
-            return "—".to_owned();
-        }
-        if mhz == 2484 {
-            return "2.4 GHz（信道 14）".to_owned();
-        }
-        if (2412..2500).contains(&mhz) {
-            let channel = (mhz - 2412) / 5 + 1;
-            return format!("2.4 GHz（信道 {channel}）");
-        }
-        if (2400..2412).contains(&mhz) {
-            return format!("2.4 GHz（{mhz} MHz）");
-        }
-        if (5950..7125).contains(&mhz) {
-            let channel = (mhz - 5950) / 5;
-            return format!("6 GHz（信道 {channel}）");
-        }
-        if (5000..5900).contains(&mhz) {
-            let channel = (mhz - 5000) / 5;
-            return format!("5 GHz（信道 {channel}）");
-        }
-        format!("{mhz} MHz")
+        crate::i18n::device::wifi_channel_label(self.wifi_frequency)
     }
 
     /// 「上次加入」行的取值。
     pub fn last_join_label(&self) -> String {
-        let Some(join) = self.last_join.as_ref() else {
-            return "未发生".to_owned();
-        };
-        let ssid = truncate_chars(&join.ssid, 24);
-        let seconds = join.elapsed_ms as f64 / 1000.0;
-        if join.succeeded() {
-            format!("{ssid} 成功（{seconds:.1} s）")
-        } else {
-            format!("{ssid} {}（{seconds:.1} s）", join.result_label())
+        match self.last_join.as_ref() {
+            Some(join) => {
+                let ssid = truncate_chars(&join.ssid, 24);
+                crate::i18n::device::p2p_last_join_label(Some(&ssid), &join.result, join.elapsed_ms)
+            }
+            None => crate::i18n::device::p2p_last_join_label(None, "", 0),
         }
     }
 
     /// 「加入统计」行的取值。
     pub fn join_stats_label(&self) -> String {
-        // 计数在“开始”和“结束”各写一次，正在进行的尝试不能算成功，因此报
-        // 尝试/失败而不是成功/失败。
-        format!("尝试 {} / 失败 {}", self.joins, self.failures)
+        crate::i18n::device::p2p_join_stats_label(self.joins, self.failures)
     }
 
     /// 供「复制诊断」使用的机器可读摘要（单行，缺值 `-`）。
@@ -822,31 +771,22 @@ impl FirewallView {
         self.supported && self.probe_ok && (!self.private_allowed || !self.public_allowed)
     }
 
-    /// 面向诊断页的中文状态标签。
+    /// 面向诊断页的状态标签。
     pub fn status_label(&self) -> &'static str {
-        if !self.supported {
-            "不适用"
-        } else if !self.probe_ok {
-            "探测失败"
-        } else if self.private_allowed && self.public_allowed {
-            "已放行"
-        } else if !self.private_allowed && !self.public_allowed {
-            "专用/公用均未放行"
-        } else if !self.public_allowed {
-            "公用网络未放行"
-        } else {
-            "专用网络未放行"
-        }
+        crate::i18n::device::firewall_status_label(
+            self.supported,
+            self.probe_ok,
+            self.private_allowed,
+            self.public_allowed,
+        )
     }
 
-    /// 当存在未放行的入站配置文件时，返回面向用户的中文原因提示。
+    /// 当存在未放行的入站配置文件时，返回面向用户的修复原因提示。
     pub fn remediation_warning(&self) -> Option<&'static str> {
         if !self.needs_remediation() {
             return None;
         }
-        Some(
-            "Windows 防火墙尚未放行本程序入站规则：Wi-Fi Direct 虚拟网卡默认划归「公用网络」，拦截入站端口会导致文件互传与投屏等待约 20 秒后超时",
-        )
+        Some(crate::i18n::device::firewall_remediation_warning())
     }
 
     /// 供「复制诊断」使用的机器可读摘要（单行，不包含敏感路径）。

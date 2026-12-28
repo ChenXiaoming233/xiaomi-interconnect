@@ -150,7 +150,13 @@ impl ControlCenterModal {
                             this.show_toast(message, cx);
                         }
                     }
-                    Err(error) => this.show_toast(format!("{failure}：{error}"), cx),
+                    Err(error) => {
+                        let msg = match crate::i18n::current_locale() {
+                            crate::i18n::Locale::ZhCn => format!("{failure}：{error}"),
+                            crate::i18n::Locale::EnUs => format!("{failure}: {error}"),
+                        };
+                        this.show_toast(msg, cx);
+                    }
                 }
                 this.setting_in_progress = false;
                 this.run_next_setting(cx);
@@ -164,9 +170,13 @@ impl ControlCenterModal {
         let initial_device_name = services.snapshot(cx).device_name.clone();
         let last_synced_device_name = initial_device_name.clone();
         let device_name_input = cx.new(|cx| {
-            let mut input = TextInput::new(cx, "请输入本机名称", false)
-                .with_tab_index(4)
-                .with_horizontal_scroll();
+            let mut input = TextInput::new_localized(
+                cx,
+                || crate::i18n::tr("请输入本机名称", "Enter device name"),
+                false,
+            )
+            .with_tab_index(4)
+            .with_horizontal_scroll();
             input.set_text(initial_device_name, cx);
             input
         });
@@ -243,7 +253,13 @@ impl ControlCenterModal {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("选择小米互传接收文件保存位置".into()),
+            prompt: Some(
+                crate::i18n::tr(
+                    "选择小米互传接收文件保存位置",
+                    "Choose MiShare download folder",
+                )
+                .into(),
+            ),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
@@ -255,8 +271,11 @@ impl ControlCenterModal {
                             move |client| async move {
                                 client.settings().set_mishare_save_dir(dir).await
                             },
-                            Some("已更新小米互传保存位置"),
-                            "设置保存目录失败",
+                            Some(crate::i18n::tr(
+                                "已更新小米互传保存位置",
+                                "MiShare download folder updated",
+                            )),
+                            crate::i18n::tr("设置保存目录失败", "Failed to update download folder"),
                             cx,
                         );
                     });

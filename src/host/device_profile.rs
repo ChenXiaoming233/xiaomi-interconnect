@@ -441,17 +441,28 @@ impl WifiSelfTestGrade {
         }
     }
 
-    /// 返回面向诊断界面的统一中文标签。
+    /// 返回面向诊断界面的统一双语标签。
     pub fn label(self) -> &'static str {
         match self {
-            Self::Verified => "完整业务实测通过 (Verified)",
-            Self::LocalGoVerified => "本机并发建组就绪 (LocalGoVerified)",
-            Self::Stage1Ready => "静态环境检查通过",
-            Self::Unstable => "主网异常已降级 (Unstable)",
-            Self::Unsupported => "硬件或平台不支持并发建组",
-            Self::Cancelled => "已取消",
-            Self::Failed => "检测未通过",
-            Self::Unverified => "未执行实测",
+            Self::Verified => crate::i18n::tr(
+                "完整业务实测通过 (Verified)",
+                "End-to-End Verified (Verified)",
+            ),
+            Self::LocalGoVerified => crate::i18n::tr(
+                "本机并发建组就绪 (LocalGoVerified)",
+                "Local Concurrent GO Ready (LocalGoVerified)",
+            ),
+            Self::Stage1Ready => crate::i18n::tr("静态环境检查通过", "Stage 1 Check Passed"),
+            Self::Unstable => {
+                crate::i18n::tr("主网异常已降级 (Unstable)", "Degraded Due to Primary Network (Unstable)")
+            }
+            Self::Unsupported => crate::i18n::tr(
+                "硬件或平台不支持并发建组",
+                "Concurrent Direct Unsupported",
+            ),
+            Self::Cancelled => crate::i18n::tr("已取消", "Cancelled"),
+            Self::Failed => crate::i18n::tr("检测未通过", "Check Failed"),
+            Self::Unverified => crate::i18n::tr("未执行实测", "Not Tested"),
         }
     }
 }
@@ -498,16 +509,16 @@ impl ActiveDiagnosticPath {
         }
     }
 
-    /// 返回面向诊断界面的统一中文标签。
+    /// 返回面向诊断界面的统一双语标签。
     pub fn label(self) -> &'static str {
         match self {
-            Self::Idle => "空闲",
-            Self::Lan => "局域网",
-            Self::StaGo => "并发直连 (STA + GO)",
-            Self::StaGc => "并发直连 (STA + GC)",
-            Self::LegacySwitch => "切网直连",
-            Self::WifiP2p => "Wi-Fi 直连",
-            Self::Ble => "蓝牙",
+            Self::Idle => crate::i18n::tr("空闲", "Idle"),
+            Self::Lan => crate::i18n::tr("局域网", "LAN"),
+            Self::StaGo => crate::i18n::tr("并发直连 (STA + GO)", "Concurrent Direct (STA + GO)"),
+            Self::StaGc => crate::i18n::tr("并发直连 (STA + GC)", "Concurrent Direct (STA + GC)"),
+            Self::LegacySwitch => crate::i18n::tr("切网直连", "Switched Direct"),
+            Self::WifiP2p => crate::i18n::tr("Wi-Fi 直连", "Wi-Fi Direct"),
+            Self::Ble => crate::i18n::tr("蓝牙", "Bluetooth"),
         }
     }
 }

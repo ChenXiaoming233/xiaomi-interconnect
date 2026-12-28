@@ -49,6 +49,9 @@ pub struct AppConfig {
     /// 用户主动忽略的远端构建标识（不再在侧栏展示未读红点或后台自动下载）。
     #[serde(default)]
     pub ignored_update_build_id: Option<String>,
+    /// 界面显示语言偏好（`system` 跟随系统、`zh-CN` 简体中文、`en-US` 英文）。
+    #[serde(default)]
+    pub language: crate::i18n::LanguagePreference,
     pub data_dir: PathBuf,
 }
 
@@ -122,6 +125,12 @@ impl AppConfig {
                 if raw_val.get("network_direct").is_some_and(|v| !v.is_object()) {
                     raw_val["network_direct"] =
                         serde_json::json!(NetworkDirectSettings::all_lan_only_fallback());
+                }
+                if raw_val
+                    .get("language")
+                    .is_some_and(|v| serde_json::from_value::<crate::i18n::LanguagePreference>(v.clone()).is_err())
+                {
+                    raw_val["language"] = serde_json::json!(crate::i18n::LanguagePreference::default());
                 }
                 if let Ok(mut config) = serde_json::from_value::<AppConfig>(raw_val.clone()) {
                     // 调用方指定的私有数据目录为权威目录，避免陈旧配置重定向凭据路径。
@@ -203,6 +212,7 @@ impl AppConfig {
             auto_check_updates: true,
             auto_download_updates: None,
             ignored_update_build_id: None,
+            language: crate::i18n::LanguagePreference::default(),
             data_dir: data_dir.to_path_buf(),
         };
         (config, Migration { save: true, ..Default::default() })
@@ -629,6 +639,53 @@ mod tests {
         // 迁移后旧 txt 已移除，且再次 load_or_default 不会覆写 config.json
         assert!(!data_dir.join("clipboard_sync_enabled.txt").exists());
         assert!(!data_dir.join("mishare_save_dir.txt").exists());
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn language_preference_defaults_to_system_falls_back_on_corrupt_value_and_roundtrips() {
+        use crate::i18n::LanguagePreference;
+
+        let data_dir = std::env::temp_dir().join(format!(
+            "xiaomi-interconnect-lang-config-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let legacy_json = serde_json::json!({
+            "device_id": "test-lang-dev-id",
+            "device_name": "测试主机",
+            "sync_port": 14929,
+            "poll_interval_ms": 500,
+            "max_history": 50,
+            "data_dir": data_dir
+        });
+        std::fs::write(
+            data_dir.join("config.json"),
+            serde_json::to_vec_pretty(&legacy_json).unwrap(),
+        )
+        .unwrap();
+
+        let mut config = AppConfig::load_or_default(data_dir.clone());
+        assert_eq!(config.language, LanguagePreference::System);
+
+        config.language = LanguagePreference::EnUs;
+        config.save().unwrap();
+        let reloaded = AppConfig::load_readonly(&data_dir);
+        assert_eq!(reloaded.language, LanguagePreference::EnUs);
+        assert_eq!(reloaded.device_id, "test-lang-dev-id");
+
+        // 损坏的 language 字段必须优雅回退为 System 且保留原有 device_id。
+        let mut corrupt = serde_json::to_value(&reloaded).unwrap();
+        corrupt["language"] = serde_json::json!("xx-INVALID");
+        std::fs::write(
+            data_dir.join("config.json"),
+            serde_json::to_vec_pretty(&corrupt).unwrap(),
+        )
+        .unwrap();
+        let recovered = AppConfig::load_readonly(&data_dir);
+        assert_eq!(recovered.language, LanguagePreference::System);
+        assert_eq!(recovered.device_id, "test-lang-dev-id");
+
         std::fs::remove_dir_all(data_dir).unwrap();
     }
 }

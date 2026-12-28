@@ -6,6 +6,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::{CloudNoteView, CloudNotesView, PageLayout, ThemePalette};
 use crate::gpui_app::components::{scroll_view, FONT_BODY_SM, FONT_TITLE};
 use crate::gpui_app::views::micloud::{format_timestamp_ms, icon_svg};
+use crate::i18n::{current_locale, tr, Locale};
 
 fn character_count(text: &str) -> usize {
     text.graphemes(true)
@@ -30,13 +31,13 @@ impl CloudNotesView {
         let inset = px(((body_width - 340.0) * 0.11).clamp(8.0, 42.0));
         let count = character_count(&self.note_body_input.read(cx).text());
         let status = if self.note_trash_mode {
-            Some("只读")
+            Some(tr("只读", "Read-only"))
         } else if self.note_saving {
-            Some("保存中…")
+            Some(tr("保存中…", "Saving…"))
         } else if self.is_dirty(cx) {
-            Some("未保存")
+            Some(tr("未保存", "Unsaved"))
         } else if note.is_some() && self.note_editor_base.is_none() {
-            Some("只读预览")
+            Some(tr("只读预览", "Preview"))
         } else {
             None
         };
@@ -54,7 +55,10 @@ impl CloudNotesView {
                 row.child(format_timestamp_ms(n.modify_date))
                     .child(div().w(px(1.0)).h(px(12.0)).bg(palette.border))
             })
-            .child(format!("{count} 字"))
+            .child(match current_locale() {
+                Locale::ZhCn => format!("{count} 字"),
+                Locale::EnUs => format!("{count} chars"),
+            })
             .when_some(status, |row, label| {
                 row.child(div().text_color(palette.text_secondary).child(label))
             });
@@ -125,9 +129,9 @@ impl CloudNotesView {
                     },
                 ))
                 .child(if can_create {
-                    "新建笔记"
+                    tr("新建笔记", "New Note")
                 } else {
-                    "未选择笔记"
+                    tr("未选择笔记", "No Note Selected")
                 }),
         )
     }

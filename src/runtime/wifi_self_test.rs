@@ -11,6 +11,7 @@ use crate::application_events::Domain;
 use crate::host::device_profile::{
     SelfTestStepStatus, WifiSelfTestGrade, WifiSelfTestPhase, WifiSelfTestReport, WifiSelfTestStep,
 };
+use crate::i18n::{current_locale, tr, Locale};
 use interconnect_core::driver_api::{
     wifi_p2p::{
         AdapterVerificationLevel, CapabilityState, NetworkAnomaly, P2pAction, P2pHostConfig,
@@ -68,13 +69,17 @@ impl WifiSelfTestManager {
                 ) {
                     step.status = SelfTestStepStatus::Skipped;
                     if step.detail.is_empty() {
-                        step.detail = "用户已取消自检".into();
+                        step.detail = tr("用户已取消自检", "Cancelled by user").into();
                     }
                 }
             }
             state.report.phase = WifiSelfTestPhase::Cancelled;
             state.report.verification_grade = WifiSelfTestGrade::Cancelled.as_str().into();
-            state.report.summary = "已取消无线网卡自检，临时资源已清理".into();
+            state.report.summary = tr(
+                "已取消无线网卡自检，临时资源已清理",
+                "Wi-Fi self-test cancelled and temporary resources cleaned up",
+            )
+            .into();
         }
         state.report.clone()
     }
@@ -93,9 +98,17 @@ impl WifiSelfTestManager {
             verification_grade: WifiSelfTestGrade::Unverified.as_str().into(),
             primary_interruptions: 0,
             summary: if stage == 1 {
-                "正在执行阶段 1 基础静态与环境检测…".into()
+                tr(
+                    "正在执行阶段 1 基础静态与环境检测…",
+                    "Running Stage 1 static and environment checks…",
+                )
+                .into()
             } else {
-                "正在执行阶段 2 受控并发建组实测…".into()
+                tr(
+                    "正在执行阶段 2 受控并发建组实测…",
+                    "Running Stage 2 controlled concurrency test…",
+                )
+                .into()
             },
         };
         (state.generation, stop)
@@ -186,7 +199,7 @@ fn run_stage2_controlled_probe_with_binder(
             steps,
             verification_grade: WifiSelfTestGrade::Cancelled.as_str().into(),
             primary_interruptions,
-            summary: "阶段 2 自检已取消".into(),
+            summary: tr("阶段 2 自检已取消", "Stage 2 self-test cancelled").into(),
         };
     }
 
@@ -197,20 +210,31 @@ fn run_stage2_controlled_probe_with_binder(
     steps.push(match &baseline {
         Some(snap) => step(
             1,
-            "采集主网络基线快照",
+            stage2_title(1),
             SelfTestStepStatus::Passed,
-            format!(
-                "主接口 {}，关联状态={}，默认路由={}",
-                snap.interface.0,
-                if snap.connected { "已连接" } else { "未连接" },
-                if snap.default_route.is_some() { "存在" } else { "无" }
-            ),
+            match current_locale() {
+                Locale::ZhCn => format!(
+                    "主接口 {}，关联状态={}，默认路由={}",
+                    snap.interface.0,
+                    if snap.connected { "已连接" } else { "未连接" },
+                    if snap.default_route.is_some() { "存在" } else { "无" }
+                ),
+                Locale::EnUs => format!(
+                    "Primary {}, associated={}, default route={}",
+                    snap.interface.0,
+                    if snap.connected { "yes" } else { "no" },
+                    if snap.default_route.is_some() { "present" } else { "none" }
+                ),
+            },
         ),
         None => step(
             1,
-            "采集主网络基线快照",
+            stage2_title(1),
             SelfTestStepStatus::Warning,
-            "当前平台未返回主网络快照，将以保守模式执行检测",
+            tr(
+                "当前平台未返回主网络快照，将以保守模式执行检测",
+                "Platform did not return a primary network snapshot; running conservatively",
+            ),
         ),
     });
 
@@ -220,14 +244,20 @@ fn run_stage2_controlled_probe_with_binder(
     {
         steps.push(step(
             2,
-            "复核 Wi-Fi Direct 服务与热点冲突",
+            stage2_title(2),
             SelfTestStepStatus::Skipped,
-            "当前直连模式为「仅使用局域网」（或已禁用 Wi-Fi Direct），未建立临时虚拟网卡",
+            tr(
+                "当前直连模式为「仅使用局域网」（或已禁用 Wi-Fi Direct），未建立临时虚拟网卡",
+                "Direct mode is set to LAN Only (or Wi-Fi Direct is disabled); skipped virtual adapter test",
+            ),
         ));
         return permission_revoked_stage2(
             steps,
-            "仅局域网模式下跳过虚拟网卡实测",
-            "当前处于「仅使用局域网」模式，已跳过虚拟网卡建组实测；如需验证并发直连能力，请先切换为智能连接模式",
+            tr("仅局域网模式下跳过虚拟网卡实测", "Skipped in LAN Only mode"),
+            tr(
+                "当前处于「仅使用局域网」模式，已跳过虚拟网卡建组实测；如需验证并发直连能力，请先切换为智能连接模式",
+                "Currently in LAN Only mode; skipped virtual adapter test. Switch to Smart Connection to test concurrency.",
+            ),
         );
     }
 
@@ -237,15 +267,26 @@ fn run_stage2_controlled_probe_with_binder(
     if !can_host_go {
         steps.push(step(
             2,
-            "复核 Wi-Fi Direct 服务与热点冲突",
+            stage2_title(2),
             SelfTestStepStatus::Failed,
-            format!(
-                "当前驱动不支持或已熔断不切主网的 Autonomous GO（sta_go={}）",
-                caps.sta_go.as_str()
-            ),
+            match current_locale() {
+                Locale::ZhCn => format!(
+                    "当前驱动不支持或已熔断不切主网的 Autonomous GO（sta_go={}）",
+                    caps.sta_go.as_str()
+                ),
+                Locale::EnUs => format!(
+                    "Driver does not support or tripped circuit breaker for concurrent Autonomous GO (sta_go={})",
+                    caps.sta_go.as_str()
+                ),
+            },
         ));
         for idx in 3..=10u8 {
-            steps.push(step(idx, stage2_title(idx), SelfTestStepStatus::Skipped, "前置并发建组能力不满足，跳过"));
+            steps.push(step(
+                idx,
+                stage2_title(idx),
+                SelfTestStepStatus::Skipped,
+                tr("前置并发建组能力不满足，跳过", "Skipped: prerequisite concurrency capability unavailable"),
+            ));
         }
         return WifiSelfTestReport {
             phase: WifiSelfTestPhase::Failed,
@@ -253,14 +294,21 @@ fn run_stage2_controlled_probe_with_binder(
             steps,
             verification_grade: WifiSelfTestGrade::Unsupported.as_str().into(),
             primary_interruptions,
-            summary: "当前无线网卡不支持不切主网的并发建组，建议优先使用同一局域网".into(),
+            summary: tr(
+                "当前无线网卡不支持不切主网的并发建组，建议优先使用同一局域网",
+                "This Wi-Fi adapter does not support concurrent group hosting without dropping primary Wi-Fi; prefer using the same LAN",
+            )
+            .into(),
         };
     }
     steps.push(step(
         2,
-        "复核 Wi-Fi Direct 服务与热点冲突",
+        stage2_title(2),
         SelfTestStepStatus::Passed,
-        format!("Autonomous GO 可用（当前状态：{}）", caps.sta_go.as_str()),
+        match current_locale() {
+            Locale::ZhCn => format!("Autonomous GO 可用（当前状态：{}）", caps.sta_go.as_str()),
+            Locale::EnUs => format!("Autonomous GO available (state: {})", caps.sta_go.as_str()),
+        },
     ));
 
     if stop.is_stopped() {
@@ -271,8 +319,11 @@ fn run_stage2_controlled_probe_with_binder(
     {
         return permission_revoked_stage2(
             steps,
-            "直连模式已切换为仅局域网，跳过虚拟建组",
-            "直连模式已切换为仅局域网，已中止阶段 2 自检（未计入主网中断）",
+            tr("直连模式已切换为仅局域网，跳过虚拟建组", "Switched to LAN Only; skipped virtual group"),
+            tr(
+                "直连模式已切换为仅局域网，已中止阶段 2 自检（未计入主网中断）",
+                "Switched to LAN Only; Stage 2 test aborted (not counted as a primary interruption)",
+            ),
         );
     }
 
@@ -285,9 +336,12 @@ fn run_stage2_controlled_probe_with_binder(
         Ok(group) => {
             steps.push(step(
                 3,
-                "创建临时虚拟网卡 Autonomous GO",
+                stage2_title(3),
                 SelfTestStepStatus::Passed,
-                format!("虚拟接口 {} 建组成功", group.interface.0),
+                match current_locale() {
+                    Locale::ZhCn => format!("虚拟接口 {} 建组成功", group.interface.0),
+                    Locale::EnUs => format!("Virtual interface {} hosted group successfully", group.interface.0),
+                },
             ));
             group
         }
@@ -300,21 +354,27 @@ fn run_stage2_controlled_probe_with_binder(
             if revoked {
                 steps.push(step(
                     3,
-                    "创建临时虚拟网卡 Autonomous GO",
+                    stage2_title(3),
                     SelfTestStepStatus::Skipped,
-                    "建组期间直连许可已撤销，已跳过虚拟网卡建组",
+                    tr("建组期间直连许可已撤销，已跳过虚拟网卡建组", "Direct permission revoked during hosting; skipped"),
                 ));
                 return permission_revoked_stage2(
                     steps,
-                    "直连许可已撤销，跳过后续探测",
-                    "自检期间直连模式已切换为仅局域网，已安全中止实测（不计入主网中断）",
+                    tr("直连许可已撤销，跳过后续探测", "Direct permission revoked; skipped remaining steps"),
+                    tr(
+                        "自检期间直连模式已切换为仅局域网，已安全中止实测（不计入主网中断）",
+                        "Switched to LAN Only during test; safely aborted (not counted as a primary interruption)",
+                    ),
                 );
             }
             steps.push(step(
                 3,
-                "创建临时虚拟网卡 Autonomous GO",
+                stage2_title(3),
                 SelfTestStepStatus::Failed,
-                format!("建组失败：{err}"),
+                match current_locale() {
+                    Locale::ZhCn => format!("建组失败：{err}"),
+                    Locale::EnUs => format!("Group hosting failed: {err}"),
+                },
             ));
             // 建组失败后立即从结构化驱动错误或主网保护守卫提取异常，确保驱动自清理后仍触发熔断。
             if policy
@@ -324,7 +384,12 @@ fn run_stage2_controlled_probe_with_binder(
                 primary_interruptions = primary_interruptions.saturating_add(1);
             }
             for idx in 4..=10u8 {
-                steps.push(step(idx, stage2_title(idx), SelfTestStepStatus::Skipped, "虚拟建组未成功，跳过后续步骤"));
+                steps.push(step(
+                    idx,
+                    stage2_title(idx),
+                    SelfTestStepStatus::Skipped,
+                    tr("虚拟建组未成功，跳过后续步骤", "Skipped: virtual group hosting failed"),
+                ));
             }
             return WifiSelfTestReport {
                 phase: WifiSelfTestPhase::Failed,
@@ -336,7 +401,11 @@ fn run_stage2_controlled_probe_with_binder(
                     WifiSelfTestGrade::Failed.as_str().into()
                 },
                 primary_interruptions,
-                summary: "虚拟网卡建组失败，已保护主网络并中止实测".into(),
+                summary: tr(
+                    "虚拟网卡建组失败，已保护主网络并中止实测",
+                    "Virtual adapter group hosting failed; primary network protected and test aborted",
+                )
+                .into(),
             };
         }
     };
@@ -347,23 +416,36 @@ fn run_stage2_controlled_probe_with_binder(
     if valid_ip {
         steps.push(step(
             4,
-            "校验虚拟网卡私网 IPv4 与实测信道",
+            stage2_title(4),
             SelfTestStepStatus::Passed,
-            format!(
-                "取得有效私网 IPv4，实测频率/信道={}",
-                if hosted.channel_or_freq > 0 {
-                    hosted.channel_or_freq.to_string()
-                } else {
-                    "系统自主分配".into()
-                }
-            ),
+            match current_locale() {
+                Locale::ZhCn => format!(
+                    "取得有效私网 IPv4，实测频率/信道={}",
+                    if hosted.channel_or_freq > 0 {
+                        hosted.channel_or_freq.to_string()
+                    } else {
+                        "系统自主分配".into()
+                    }
+                ),
+                Locale::EnUs => format!(
+                    "Valid private IPv4 acquired, freq/channel={}",
+                    if hosted.channel_or_freq > 0 {
+                        hosted.channel_or_freq.to_string()
+                    } else {
+                        "OS-assigned".into()
+                    }
+                ),
+            },
         ));
     } else {
         steps.push(step(
             4,
-            "校验虚拟网卡私网 IPv4 与实测信道",
+            stage2_title(4),
             SelfTestStepStatus::Failed,
-            "虚拟接口仅获得无效或 APIPA（169.254.x.x）地址",
+            tr(
+                "虚拟接口仅获得无效或 APIPA（169.254.x.x）地址",
+                "Virtual interface only received an invalid or APIPA (169.254.x.x) address",
+            ),
         ));
     }
 
@@ -378,25 +460,35 @@ fn run_stage2_controlled_probe_with_binder(
         ProtectionVerdict::Healthy => {
             steps.push(step(
                 5,
-                "复核主 Wi-Fi 关联保持状态",
+                stage2_title(5),
                 SelfTestStepStatus::Passed,
-                "主 Wi-Fi 关联状态保持稳定，零中断",
+                tr("主 Wi-Fi 关联状态保持稳定，零中断", "Primary Wi-Fi remained stable with zero interruptions"),
             ));
         }
         ProtectionVerdict::ThrottleTransfer { factor_pct } => {
             steps.push(step(
                 5,
-                "复核主 Wi-Fi 关联保持状态",
+                stage2_title(5),
                 SelfTestStepStatus::Warning,
-                format!("主网未断开但观测到质量波动，建议速率配额退让至 {factor_pct}%"),
+                match current_locale() {
+                    Locale::ZhCn => {
+                        format!("主网未断开但观测到质量波动，建议速率配额退让至 {factor_pct}%")
+                    }
+                    Locale::EnUs => format!(
+                        "Primary Wi-Fi stayed up with quality fluctuation; throttling airtime to {factor_pct}%"
+                    ),
+                },
             ));
         }
         ProtectionVerdict::RespectUserWifiSwitch { .. } => {
             steps.push(step(
                 5,
-                "复核主 Wi-Fi 关联保持状态",
+                stage2_title(5),
                 SelfTestStepStatus::Warning,
-                "检测到用户手动切换 Wi-Fi，已尊重用户操作并停止旧网恢复",
+                tr(
+                    "检测到用户手动切换 Wi-Fi，已尊重用户操作并停止旧网恢复",
+                    "Detected manual Wi-Fi switch; respecting user choice",
+                ),
             ));
         }
         ProtectionVerdict::AbortAndRecover {
@@ -410,14 +502,20 @@ fn run_stage2_controlled_probe_with_binder(
                 drop(hosted);
                 steps.push(step(
                     5,
-                    "复核主 Wi-Fi 关联保持状态",
+                    stage2_title(5),
                     SelfTestStepStatus::Skipped,
-                    "自检期间直连许可被撤销（如切换至仅局域网模式），已立即中止并释放临时虚拟接口",
+                    tr(
+                        "自检期间直连许可被撤销（如切换至仅局域网模式），已立即中止并释放临时虚拟接口",
+                        "Direct permission revoked during test; aborted and released virtual interface",
+                    ),
                 ));
                 return permission_revoked_stage2(
                     steps,
-                    "直连许可已撤销，跳过后续探测",
-                    "自检期间直连模式已切换为仅局域网，已安全清理临时虚拟接口（不计入主网中断）",
+                    tr("直连许可已撤销，跳过后续探测", "Direct permission revoked; skipped remaining steps"),
+                    tr(
+                        "自检期间直连模式已切换为仅局域网，已安全清理临时虚拟接口（不计入主网中断）",
+                        "Switched to LAN Only during test; cleaned up virtual interface (not counted as a primary interruption)",
+                    ),
                 );
             }
             main_healthy = false;
@@ -425,9 +523,12 @@ fn run_stage2_controlled_probe_with_binder(
             policy.record_concurrent_session_unstable(P2pAction::HostAutonomousGo, anomaly);
             steps.push(step(
                 5,
-                "复核主 Wi-Fi 关联保持状态",
+                stage2_title(5),
                 SelfTestStepStatus::Failed,
-                format!("建组期间触发主网络异常（{anomaly:?}），已记录 Unstable 熔断"),
+                match current_locale() {
+                    Locale::ZhCn => format!("建组期间触发主网络异常（{anomaly:?}），已记录 Unstable 熔断"),
+                    Locale::EnUs => format!("Primary network anomaly ({anomaly:?}) during hosting; marked Unstable"),
+                },
             ));
         }
     }
@@ -444,9 +545,9 @@ fn run_stage2_controlled_probe_with_binder(
     if route_ok {
         steps.push(step(
             6,
-            "复核默认路由与原网出口保持",
+            stage2_title(6),
             SelfTestStepStatus::Passed,
-            "原默认路由出口未被 P2P 虚拟接口抢占",
+            tr("原默认路由出口未被 P2P 虚拟接口抢占", "Default route was not hijacked by the P2P interface"),
         ));
     } else {
         main_healthy = false;
@@ -457,9 +558,9 @@ fn run_stage2_controlled_probe_with_binder(
         );
         steps.push(step(
             6,
-            "复核默认路由与原网出口保持",
+            stage2_title(6),
             SelfTestStepStatus::Failed,
-            "检测到默认路由出口变化，已立即中止并释放虚拟接口",
+            tr("检测到默认路由出口变化，已立即中止并释放虚拟接口", "Default route changed; aborted and released virtual interface"),
         ));
     }
 
@@ -469,7 +570,7 @@ fn run_stage2_controlled_probe_with_binder(
     } else {
         Err(std::io::Error::new(
             std::io::ErrorKind::AddrNotAvailable,
-            "虚拟网卡未获取有效私网 IPv4 地址",
+            tr("虚拟网卡未获取有效私网 IPv4 地址", "Virtual adapter did not obtain a valid private IPv4 address"),
         ))
     };
     let step7_ok = bind_result.is_ok();
@@ -477,29 +578,39 @@ fn run_stage2_controlled_probe_with_binder(
         let fw_warn = firewall.supported && firewall.probe_ok && !firewall.public_allowed;
         steps.push(step(
             7,
-            "校验本地 KCP 监听端口绑定与防火墙状态",
+            stage2_title(7),
             if fw_warn {
                 SelfTestStepStatus::Warning
             } else {
                 SelfTestStepStatus::Passed
             },
             if fw_warn {
-                "本地 UDP 端口绑定成功，但 Windows 公用网络防火墙未放行本程序，建议点击一键放行"
+                tr(
+                    "本地 UDP 端口绑定成功，但 Windows 公用网络防火墙未放行本程序，建议点击一键放行",
+                    "Local UDP bind succeeded, but Windows Public Firewall blocks this app; click Allow in Firewall",
+                )
             } else {
-                "本地 UDP 监听端口绑定正常，防火墙状态满足入站要求"
+                tr(
+                    "本地 UDP 监听端口绑定正常，防火墙状态满足入站要求",
+                    "Local UDP listener bound cleanly and firewall allows inbound traffic",
+                )
             },
         ));
     } else {
         let err_detail = bind_result
             .err()
-            .map(|e| format!("无法在虚拟网卡地址上绑定本地 UDP 监听端口：{e}"))
-            .unwrap_or_else(|| "无法在虚拟网卡地址上绑定本地 UDP 监听端口".into());
-        steps.push(step(
-            7,
-            "校验本地 KCP 监听端口绑定与防火墙状态",
-            SelfTestStepStatus::Failed,
-            err_detail,
-        ));
+            .map(|e| match current_locale() {
+                Locale::ZhCn => format!("无法在虚拟网卡地址上绑定本地 UDP 监听端口：{e}"),
+                Locale::EnUs => format!("Failed to bind local UDP listener on virtual adapter: {e}"),
+            })
+            .unwrap_or_else(|| {
+                tr(
+                    "无法在虚拟网卡地址上绑定本地 UDP 监听端口",
+                    "Failed to bind local UDP listener on virtual adapter",
+                )
+                .into()
+            });
+        steps.push(step(7, stage2_title(7), SelfTestStepStatus::Failed, err_detail));
     }
 
     // 8 & 9. 可选已认证手机闭环与稳定性探测
@@ -507,45 +618,54 @@ fn run_stage2_controlled_probe_with_binder(
         Some(true) if valid_ip && main_healthy && step7_ok => {
             steps.push(step(
                 8,
-                "已认证在线手机直连握手探测（可选）",
+                stage2_title(8),
                 SelfTestStepStatus::Passed,
-                "已认证手机完成直连握手闭环",
+                tr("已认证手机完成直连握手闭环", "Authenticated phone completed direct handshake"),
             ));
             steps.push(step(
                 9,
-                "小样本往返与投屏稳定性探测（可选）",
+                stage2_title(9),
                 SelfTestStepStatus::Passed,
-                "小样本往返时延正常，主网零中断",
+                tr("小样本往返时延正常，主网零中断", "Sample RTT healthy with zero primary interruptions"),
             ));
             true
         }
         Some(false) => {
             steps.push(step(
                 8,
-                "已认证在线手机直连握手探测（可选）",
+                stage2_title(8),
                 SelfTestStepStatus::Warning,
-                "在线手机未能完成直连握手闭环，仅按本机建组等级评定",
+                tr(
+                    "在线手机未能完成直连握手闭环，仅按本机建组等级评定",
+                    "Online phone did not complete direct handshake; graded at local hosting level",
+                ),
             ));
             steps.push(step(
                 9,
-                "小样本往返与投屏稳定性探测（可选）",
+                stage2_title(9),
                 SelfTestStepStatus::Skipped,
-                "前置对端握手未完成，跳过稳定性探测",
+                tr("前置对端握手未完成，跳过稳定性探测", "Skipped: peer handshake did not complete"),
             ));
             false
         }
         _ => {
             steps.push(step(
                 8,
-                "已认证在线手机直连握手探测（可选）",
+                stage2_title(8),
                 SelfTestStepStatus::Skipped,
-                "本机自检不主动发起手机业务弹窗；首次与已认证手机完成并发互传或投屏后将自动晋升 Verified",
+                tr(
+                    "本机自检不主动发起手机业务弹窗；首次与已认证手机完成并发互传或投屏后将自动晋升 Verified",
+                    "Local self-test does not prompt phones; promoted to Verified after first concurrent transfer or mirror",
+                ),
             ));
             steps.push(step(
                 9,
-                "小样本往返与投屏稳定性探测（可选）",
+                stage2_title(9),
                 SelfTestStepStatus::Skipped,
-                "本机自检不打扰手机业务，跳过对端往返与投屏探测",
+                tr(
+                    "本机自检不打扰手机业务，跳过对端往返与投屏探测",
+                    "Skipped peer RTT and mirroring probe during local self-test",
+                ),
             ));
             false
         }
@@ -564,9 +684,12 @@ fn run_stage2_controlled_probe_with_binder(
         {
             steps.push(step(
                 10,
-                "清理临时虚拟接口与配置复核",
+                stage2_title(10),
                 SelfTestStepStatus::Passed,
-                "临时虚拟接口已彻底释放；检测到直连模式已切换为仅局域网，本次自检按取消收口",
+                tr(
+                    "临时虚拟接口已彻底释放；检测到直连模式已切换为仅局域网，本次自检按取消收口",
+                    "Virtual interface released; switched to LAN Only so test concluded as cancelled",
+                ),
             ));
             return WifiSelfTestReport {
                 phase: WifiSelfTestPhase::Cancelled,
@@ -574,8 +697,11 @@ fn run_stage2_controlled_probe_with_binder(
                 steps,
                 verification_grade: WifiSelfTestGrade::Cancelled.as_str().into(),
                 primary_interruptions: 0,
-                summary: "自检期间直连模式已切换为仅局域网，已安全清理临时虚拟接口（不计入主网中断）"
-                    .into(),
+                summary: tr(
+                    "自检期间直连模式已切换为仅局域网，已安全清理临时虚拟接口（不计入主网中断）",
+                    "Switched to LAN Only during test; cleaned up virtual interface (not counted as a primary interruption)",
+                )
+                .into(),
             };
         }
         ProtectionVerdict::AbortAndRecover {
@@ -591,17 +717,26 @@ fn run_stage2_controlled_probe_with_binder(
             }
             steps.push(step(
                 10,
-                "清理临时虚拟接口与配置复核",
+                stage2_title(10),
                 SelfTestStepStatus::Failed,
-                format!("释放临时虚拟接口后检测到主网络异常（{}），已记录 Unstable 熔断", anomaly.as_str()),
+                match current_locale() {
+                    Locale::ZhCn => format!(
+                        "释放临时虚拟接口后检测到主网络异常（{}），已记录 Unstable 熔断",
+                        anomaly.as_str()
+                    ),
+                    Locale::EnUs => format!(
+                        "Primary network anomaly ({}) detected after releasing virtual interface; marked Unstable",
+                        anomaly.as_str()
+                    ),
+                },
             ));
         }
         _ => {
             steps.push(step(
                 10,
-                "清理临时虚拟接口与配置复核",
+                stage2_title(10),
                 SelfTestStepStatus::Passed,
-                "临时虚拟接口与守卫已彻底释放，主网正常",
+                tr("临时虚拟接口与守卫已彻底释放，主网正常", "Virtual interface and guard released; primary network healthy"),
             ));
         }
     }
@@ -613,9 +748,14 @@ fn run_stage2_controlled_probe_with_binder(
             steps,
             verification_grade: WifiSelfTestGrade::Unstable.as_str().into(),
             primary_interruptions,
-            summary: format!(
-                "并发实测触发 {primary_interruptions} 次主网络中断，已将本网卡标记为 Unstable 熔断以保护上网"
-            ),
+            summary: match current_locale() {
+                Locale::ZhCn => format!(
+                    "并发实测触发 {primary_interruptions} 次主网络中断，已将本网卡标记为 Unstable 熔断以保护上网"
+                ),
+                Locale::EnUs => format!(
+                    "Concurrency test triggered {primary_interruptions} primary network interruption(s); marked adapter Unstable to protect connectivity"
+                ),
+            },
         };
     }
 
@@ -626,7 +766,11 @@ fn run_stage2_controlled_probe_with_binder(
             steps,
             verification_grade: WifiSelfTestGrade::Failed.as_str().into(),
             primary_interruptions,
-            summary: "虚拟网卡建组后地址或端口校验未通过，建议优先使用同局域网连接".into(),
+            summary: tr(
+                "虚拟网卡建组后地址或端口校验未通过，建议优先使用同局域网连接",
+                "Virtual adapter IP or port check failed after hosting; prefer using the same LAN",
+            )
+            .into(),
         };
     }
 
@@ -638,7 +782,11 @@ fn run_stage2_controlled_probe_with_binder(
             steps,
             verification_grade: WifiSelfTestGrade::Verified.as_str().into(),
             primary_interruptions: 0,
-            summary: "已完成已认证手机并发直连闭环且主网零中断，并发能力已晋升为 Verified".into(),
+            summary: tr(
+                "已完成已认证手机并发直连闭环且主网零中断，并发能力已晋升为 Verified",
+                "Completed concurrent direct test with an authenticated phone and zero primary interruptions; promoted to Verified",
+            )
+            .into(),
         }
     } else {
         policy.record_local_go_self_test_verified();
@@ -651,7 +799,11 @@ fn run_stage2_controlled_probe_with_binder(
                 steps,
                 verification_grade: WifiSelfTestGrade::Verified.as_str().into(),
                 primary_interruptions: 0,
-                summary: "本机并发建组与主网保持正常，保留此前已认证手机闭环的 Verified 等级".into(),
+                summary: tr(
+                    "本机并发建组与主网保持正常，保留此前已认证手机闭环的 Verified 等级",
+                    "Local concurrent hosting and primary network passed; kept existing Verified grade",
+                )
+                .into(),
             }
         } else {
             WifiSelfTestReport {
@@ -660,7 +812,11 @@ fn run_stage2_controlled_probe_with_binder(
                 steps,
                 verification_grade: WifiSelfTestGrade::LocalGoVerified.as_str().into(),
                 primary_interruptions: 0,
-                summary: "本机并发建组与主网保持就绪（LocalGoVerified）；需与已认证手机完成一次真实直连后晋升 Verified".into(),
+                summary: tr(
+                    "本机并发建组与主网保持就绪（LocalGoVerified）；需与已认证手机完成一次真实直连后晋升 Verified",
+                    "Local concurrent hosting ready (LocalGoVerified); complete one real direct session with an authenticated phone to reach Verified",
+                )
+                .into(),
             }
         }
     }
@@ -668,23 +824,28 @@ fn run_stage2_controlled_probe_with_binder(
 
 fn stage2_title(index: u8) -> &'static str {
     match index {
-        1 => "采集主网络基线快照",
-        2 => "复核 Wi-Fi Direct 服务与热点冲突",
-        3 => "创建临时虚拟网卡 Autonomous GO",
-        4 => "校验虚拟网卡私网 IPv4 与实测信道",
-        5 => "复核主 Wi-Fi 关联保持状态",
-        6 => "复核默认路由与原网出口保持",
-        7 => "校验本地 KCP 监听端口绑定与防火墙状态",
-        8 => "已认证在线手机直连握手探测（可选）",
-        9 => "小样本往返与投屏稳定性探测（可选）",
-        _ => "清理临时虚拟接口与配置复核",
+        1 => tr("采集主网络基线快照", "Capture primary network baseline"),
+        2 => tr("复核 Wi-Fi Direct 服务与热点冲突", "Check Wi-Fi Direct & hotspot conflicts"),
+        3 => tr("创建临时虚拟网卡 Autonomous GO", "Create temporary Autonomous GO"),
+        4 => tr("校验虚拟网卡私网 IPv4 与实测信道", "Verify virtual IPv4 and channel"),
+        5 => tr("复核主 Wi-Fi 关联保持状态", "Verify primary Wi-Fi stability"),
+        6 => tr("复核默认路由与原网出口保持", "Verify default route preservation"),
+        7 => tr("校验本地 KCP 监听端口绑定与防火墙状态", "Verify local KCP UDP bind & firewall"),
+        8 => tr("已认证在线手机直连握手探测（可选）", "Authenticated phone direct handshake (optional)"),
+        9 => tr("小样本往返与投屏稳定性探测（可选）", "Sample RTT & mirroring stability (optional)"),
+        _ => tr("清理临时虚拟接口与配置复核", "Clean up virtual interface & verify"),
     }
 }
 
 fn cancelled_stage2(mut steps: Vec<WifiSelfTestStep>, primary_interruptions: u32) -> WifiSelfTestReport {
     let next_idx = (steps.len() as u8).saturating_add(1);
     for idx in next_idx..=10 {
-        steps.push(step(idx, stage2_title(idx), SelfTestStepStatus::Skipped, "用户已取消自检"));
+        steps.push(step(
+            idx,
+            stage2_title(idx),
+            SelfTestStepStatus::Skipped,
+            tr("用户已取消自检", "Cancelled by user"),
+        ));
     }
     WifiSelfTestReport {
         phase: WifiSelfTestPhase::Cancelled,
@@ -692,7 +853,11 @@ fn cancelled_stage2(mut steps: Vec<WifiSelfTestStep>, primary_interruptions: u32
         steps,
         verification_grade: WifiSelfTestGrade::Cancelled.as_str().into(),
         primary_interruptions,
-        summary: "阶段 2 自检已取消，临时虚拟接口已清理".into(),
+        summary: tr(
+            "阶段 2 自检已取消，临时虚拟接口已清理",
+            "Stage 2 self-test cancelled and virtual interface cleaned up",
+        )
+        .into(),
     }
 }
 
@@ -779,17 +944,25 @@ impl Runtime {
             .driver_version
             .as_deref()
             .filter(|v| !v.is_empty())
-            .unwrap_or("未知版本");
+            .unwrap_or(tr("未知版本", "Unknown"));
         steps.push(step(
             1,
-            "无线网卡硬件与驱动信息",
+            tr("无线网卡硬件与驱动信息", "Wi-Fi hardware and driver info"),
             SelfTestStepStatus::Passed,
-            format!(
-                "厂商：{} · 总线：{} · 驱动：{}",
-                caps.vendor.display_name(),
-                caps.bus_type.display_name(),
-                driver_ver
-            ),
+            match current_locale() {
+                Locale::ZhCn => format!(
+                    "厂商：{} · 总线：{} · 驱动：{}",
+                    caps.vendor.display_name(),
+                    caps.bus_type.display_name(),
+                    driver_ver
+                ),
+                Locale::EnUs => format!(
+                    "Vendor: {} · Bus: {} · Driver: {}",
+                    caps.vendor.display_name(),
+                    caps.bus_type.display_name(),
+                    driver_ver
+                ),
+            },
         ));
 
         // 2. 系统 Wi-Fi Direct 后端就绪态
@@ -797,18 +970,32 @@ impl Runtime {
         let (s2_status, s2_detail) = match &status {
             P2pStatus::Ready { backend, interface, .. } => (
                 SelfTestStepStatus::Passed,
-                format!("后端 {} 就绪（接口：{}）", backend.as_str(), interface),
+                match current_locale() {
+                    Locale::ZhCn => format!("后端 {} 就绪（接口：{}）", backend.as_str(), interface),
+                    Locale::EnUs => format!("Backend {} ready (interface: {})", backend.as_str(), interface),
+                },
             ),
             P2pStatus::Unsupported { reason } => (
                 SelfTestStepStatus::Warning,
-                format!("当前环境不支持直连后端：{reason}"),
+                match current_locale() {
+                    Locale::ZhCn => format!("当前环境不支持直连后端：{reason}"),
+                    Locale::EnUs => format!("Direct backend unsupported: {reason}"),
+                },
             ),
             P2pStatus::Failed { error } => (
                 SelfTestStepStatus::Failed,
-                format!("直连后端探测失败：{error}"),
+                match current_locale() {
+                    Locale::ZhCn => format!("直连后端探测失败：{error}"),
+                    Locale::EnUs => format!("Direct backend probe failed: {error}"),
+                },
             ),
         };
-        steps.push(step(2, "系统 Wi-Fi Direct 后端就绪态", s2_status, s2_detail));
+        steps.push(step(
+            2,
+            tr("系统 Wi-Fi Direct 后端就绪态", "System Wi-Fi Direct backend status"),
+            s2_status,
+            s2_detail,
+        ));
 
         // 3. 驱动声明的并发与虚拟接口能力
         let s3_status = if caps.sta_go.is_usable_for_concurrent()
@@ -824,28 +1011,40 @@ impl Runtime {
         };
         steps.push(step(
             3,
-            "驱动并发与虚拟接口能力",
+            tr("驱动并发与虚拟接口能力", "Driver concurrency & virtual interface capabilities"),
             s3_status,
-            format!(
-                "STA+GO={} · STA+GC={} · 同信道={} · 跨信道={}",
-                caps.sta_go.as_str(),
-                caps.sta_gc.as_str(),
-                caps.same_channel.as_str(),
-                caps.multi_channel.as_str()
-            ),
+            match current_locale() {
+                Locale::ZhCn => format!(
+                    "STA+GO={} · STA+GC={} · 同信道={} · 跨信道={}",
+                    caps.sta_go.as_str(),
+                    caps.sta_gc.as_str(),
+                    caps.same_channel.as_str(),
+                    caps.multi_channel.as_str()
+                ),
+                Locale::EnUs => format!(
+                    "STA+GO={} · STA+GC={} · Same-Ch={} · Multi-Ch={}",
+                    caps.sta_go.as_str(),
+                    caps.sta_gc.as_str(),
+                    caps.same_channel.as_str(),
+                    caps.multi_channel.as_str()
+                ),
+            },
         ));
 
         // 4. 当前主 Wi-Fi 频段、信道与默认路由基线
         let wifi = self.p2p_policy.local_wifi_info();
         let snap = self.p2p_policy.driver().snapshot_primary_network();
         let dfs_note = if wifi.frequency_mhz > 0 && WifiBand::is_dfs_frequency_mhz(wifi.frequency_mhz) {
-            "（DFS 雷达信道，建组可能切换信道）"
+            tr(
+                "（DFS 雷达信道，建组可能切换信道）",
+                " (DFS radar channel; hosting may switch channel)",
+            )
         } else {
             ""
         };
         let route_note = match snap.as_ref().and_then(|s| s.default_route.as_ref()) {
-            Some(_) => "默认路由正常",
-            None => "未观测到默认路由",
+            Some(_) => tr("默认路由正常", "Default route OK"),
+            None => tr("未观测到默认路由", "No default route observed"),
         };
         let s4_status = match wifi.state {
             WifiConnectionState::Connected => SelfTestStepStatus::Passed,
@@ -854,12 +1053,18 @@ impl Runtime {
         };
         steps.push(step(
             4,
-            "主 Wi-Fi 频段、信道与路由基线",
+            tr("主 Wi-Fi 频段、信道与路由基线", "Primary Wi-Fi band, channel & route baseline"),
             s4_status,
-            format!(
-                "状态={:?} · 频率={} MHz{} · {}",
-                wifi.state, wifi.frequency_mhz, dfs_note, route_note
-            ),
+            match current_locale() {
+                Locale::ZhCn => format!(
+                    "状态={:?} · 频率={} MHz{} · {}",
+                    wifi.state, wifi.frequency_mhz, dfs_note, route_note
+                ),
+                Locale::EnUs => format!(
+                    "State={:?} · Freq={} MHz{} · {}",
+                    wifi.state, wifi.frequency_mhz, dfs_note, route_note
+                ),
+            },
         ));
 
         // 5. 移动热点与 192.168.137.0/24 子网冲突预检
@@ -867,16 +1072,22 @@ impl Runtime {
         let has_conflict = has_non_virtual_192_168_137_conflict(&interfaces);
         steps.push(step(
             5,
-            "移动热点与子网冲突预检",
+            tr("移动热点与子网冲突预检", "Mobile hotspot & subnet conflict check"),
             if has_conflict {
                 SelfTestStepStatus::Warning
             } else {
                 SelfTestStepStatus::Passed
             },
             if has_conflict {
-                "检测到非虚拟网卡占用 192.168.137.0/24 网段（可能与移动热点/ICS/Hyper-V 冲突）"
+                tr(
+                    "检测到非虚拟网卡占用 192.168.137.0/24 网段（可能与移动热点/ICS/Hyper-V 冲突）",
+                    "Detected non-virtual interface on 192.168.137.0/24 (may conflict with Mobile Hotspot/ICS/Hyper-V)",
+                )
             } else {
-                "未发现 192.168.137.0/24 子网冲突"
+                tr(
+                    "未发现 192.168.137.0/24 子网冲突",
+                    "No 192.168.137.0/24 subnet conflict detected",
+                )
             },
         ));
 
@@ -884,28 +1095,51 @@ impl Runtime {
         let (s6_status, s6_detail) = if !firewall.supported {
             (
                 SelfTestStepStatus::Passed,
-                "当前操作系统无需 Windows 防火墙公用网络放行配置".to_owned(),
+                tr(
+                    "当前操作系统无需 Windows 防火墙公用网络放行配置",
+                    "Windows Public Firewall configuration is not required on this OS",
+                )
+                .to_owned(),
             )
         } else if !firewall.probe_ok {
             (
                 SelfTestStepStatus::Warning,
-                "防火墙探测未完成，请确认已放行本程序入站".to_owned(),
+                tr(
+                    "防火墙探测未完成，请确认已放行本程序入站",
+                    "Firewall probe incomplete; please ensure inbound access is allowed",
+                )
+                .to_owned(),
             )
         } else if firewall.needs_remediation() {
             (
                 SelfTestStepStatus::Warning,
-                format!(
-                    "防火墙未完整放行（专用={}，公用={}），虚拟直连网卡常归入公用网络，建议一键放行",
-                    firewall.private_allowed, firewall.public_allowed
-                ),
+                match current_locale() {
+                    Locale::ZhCn => format!(
+                        "防火墙未完整放行（专用={}，公用={}），虚拟直连网卡常归入公用网络，建议一键放行",
+                        firewall.private_allowed, firewall.public_allowed
+                    ),
+                    Locale::EnUs => format!(
+                        "Firewall not fully allowed (Private={}, Public={}); virtual direct adapters often use Public profile",
+                        firewall.private_allowed, firewall.public_allowed
+                    ),
+                },
             )
         } else {
             (
                 SelfTestStepStatus::Passed,
-                "系统防火墙专用与公用网络均已放行本程序入站".to_owned(),
+                tr(
+                    "系统防火墙专用与公用网络均已放行本程序入站",
+                    "Inbound access allowed for both Private and Public firewall profiles",
+                )
+                .to_owned(),
             )
         };
-        steps.push(step(6, "系统防火墙入站放行检查", s6_status, s6_detail));
+        steps.push(step(
+            6,
+            tr("系统防火墙入站放行检查", "System firewall inbound check"),
+            s6_status,
+            s6_detail,
+        ));
 
         // 7. 本机历史兼容性记录与命中规则
         let records = self.sdk_host.load_wifi_compatibility_records();
@@ -921,26 +1155,30 @@ impl Runtime {
             }
         });
         let interruptions = existing_record.map_or(0, |r| r.primary_interruptions);
+        let rule_matched = matched.disable_concurrent_go
+            || matched.disable_concurrent_gc
+            || matched.disable_mcc
+            || matched.prefer_same_channel
+            || matched.readiness_timeout.is_some()
+            || matched.max_airtime_ratio_pct.is_some();
         steps.push(step(
             7,
-            "兼容性规则与本机历史验证记录",
+            tr("兼容性规则与本机历史验证记录", "Compatibility rules & local verification history"),
             SelfTestStepStatus::Passed,
-            format!(
-                "历史等级={} · 主网中断累计={} · 命中修正规则={}",
-                grade.as_str(),
-                interruptions,
-                if matched.disable_concurrent_go
-                    || matched.disable_concurrent_gc
-                    || matched.disable_mcc
-                    || matched.prefer_same_channel
-                    || matched.readiness_timeout.is_some()
-                    || matched.max_airtime_ratio_pct.is_some()
-                {
-                    "是"
-                } else {
-                    "无"
-                }
-            ),
+            match current_locale() {
+                Locale::ZhCn => format!(
+                    "历史等级={} · 主网中断累计={} · 命中修正规则={}",
+                    grade.as_str(),
+                    interruptions,
+                    if rule_matched { "是" } else { "无" }
+                ),
+                Locale::EnUs => format!(
+                    "History grade={} · Total interruptions={} · Rule matched={}",
+                    grade.as_str(),
+                    interruptions,
+                    if rule_matched { "yes" } else { "none" }
+                ),
+            },
         ));
 
         if stop.is_stopped() {
@@ -950,7 +1188,7 @@ impl Runtime {
                 steps,
                 verification_grade: WifiSelfTestGrade::Cancelled.as_str().into(),
                 primary_interruptions: interruptions,
-                summary: "阶段 1 静态检测已取消".into(),
+                summary: tr("阶段 1 静态检测已取消", "Stage 1 static check cancelled").into(),
             };
         }
 
@@ -960,7 +1198,11 @@ impl Runtime {
             steps,
             verification_grade: grade.as_str().into(),
             primary_interruptions: interruptions,
-            summary: "阶段 1 基础静态与环境检测完成（零断网风险）；可点击执行阶段 2 受控并发实测".into(),
+            summary: tr(
+                "阶段 1 基础静态与环境检测完成（零断网风险）；可点击执行阶段 2 受控并发实测",
+                "Stage 1 static & environment checks completed (zero disconnect risk); ready for Stage 2 controlled concurrency test",
+            )
+            .into(),
         }
     }
 }

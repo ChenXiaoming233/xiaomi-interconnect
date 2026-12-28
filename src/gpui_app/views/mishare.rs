@@ -10,6 +10,7 @@ use crate::gpui_app::theme::ThemePalette;
 use crate::gpui_app::views::page::{impl_page_services, WorkspacePage};
 use crate::gpui_app::views::page_layout::PageLayout;
 use crate::gpui_app::workspace::SidebarNavItem;
+use crate::i18n::{current_locale, tr, Locale};
 use gpui::{div, prelude::*, px, svg, Context, Render, Window};
 use std::path::PathBuf;
 
@@ -178,7 +179,10 @@ impl MiShareView {
                                     .text_size(px(FONT_BODY_COMPACT))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(palette.warning)
-                                    .child("检测到 Windows 防火墙未放行本程序入站端口"),
+                                    .child(tr(
+                                        "检测到 Windows 防火墙未放行本程序入站端口",
+                                        "Windows Firewall is blocking inbound ports for this app",
+                                    )),
                             )
                             .child(
                                 div()
@@ -186,13 +190,16 @@ impl MiShareView {
                                     .truncate()
                                     .text_size(px(FONT_CAPTION))
                                     .text_color(palette.text_secondary)
-                                    .child("Wi-Fi Direct 默认属公用网络，放行入站规则可避免互传超时失败"),
+                                    .child(tr(
+                                        "Wi-Fi Direct 默认属公用网络，放行入站规则可避免互传超时失败",
+                                        "Wi-Fi Direct uses the Public profile; allowing inbound rules prevents MiShare timeouts",
+                                    )),
                             ),
                     )
                     .child(
                         ui_button(
                             "mishare-configure-firewall-btn",
-                            "一键放行防火墙",
+                            tr("一键放行防火墙", "Allow in Firewall"),
                             ButtonVariant::Primary,
                             ButtonSize::Sm,
                             palette,
@@ -209,7 +216,13 @@ impl MiShareView {
 
     fn configure_firewall(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
-        self.show_toast("正在请求管理员权限配置 Windows 防火墙…", cx);
+        self.show_toast(
+            tr(
+                "正在请求管理员权限配置 Windows 防火墙…",
+                "Requesting administrator privileges to configure Windows Firewall…",
+            ),
+            cx,
+        );
         cx.spawn(async move |this, cx| {
             let result = client.system().configure_firewall().await;
             let _ = this.update(cx, |this, cx| match result {
@@ -221,17 +234,41 @@ impl MiShareView {
                     });
                     this.refresh_now(Domain::Device, cx);
                     if still_needs {
-                        this.show_toast(format!("防火墙规则已提交：{summary}"), cx);
+                        this.show_toast(
+                            match current_locale() {
+                                Locale::ZhCn => format!("防火墙规则已提交：{summary}"),
+                                Locale::EnUs => format!("Firewall rule submitted: {summary}"),
+                            },
+                            cx,
+                        );
                     } else {
-                        this.show_toast("已放行 Windows 防火墙入站规则", cx);
+                        this.show_toast(
+                            tr(
+                                "已放行 Windows 防火墙入站规则",
+                                "Windows Firewall inbound rules allowed",
+                            ),
+                            cx,
+                        );
                     }
                     cx.notify();
                 }
                 Err(AppError::Cancelled) => {
-                    this.show_toast("已取消管理员授权，未修改 Windows 防火墙规则", cx);
+                    this.show_toast(
+                        tr(
+                            "已取消管理员授权，未修改 Windows 防火墙规则",
+                            "Administrator prompt cancelled; Windows Firewall rules unchanged",
+                        ),
+                        cx,
+                    );
                 }
                 Err(err) => {
-                    this.show_toast(format!("配置 Windows 防火墙失败：{err}"), cx);
+                    this.show_toast(
+                        match current_locale() {
+                            Locale::ZhCn => format!("配置 Windows 防火墙失败：{err}"),
+                            Locale::EnUs => format!("Failed to configure Windows Firewall: {err}"),
+                        },
+                        cx,
+                    );
                 }
             });
         })
@@ -264,7 +301,7 @@ impl WorkspacePage for MiShareView {
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.refresh_now(Domain::Transfer, cx);
-        self.show_toast("正在刷新状态", cx);
+        self.show_toast(tr("正在刷新状态", "Refreshing…"), cx);
     }
 }
 
@@ -310,7 +347,7 @@ impl Render for MiShareView {
                 PageLayout::actions().ml_auto().child(self.direct_button(palette, cx)).child(
                     ui_button(
                         "mishare-open-dl-dir-btn",
-                        "接收目录",
+                        tr("接收目录", "Received Folder"),
                         ButtonVariant::Subtle,
                         ButtonSize::Md,
                         palette,
@@ -326,7 +363,7 @@ impl Render for MiShareView {
                     )
                     .debug_selector(|| "mishare-open-dl-dir".into())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_path(&directory, "接收目录", cx);
+                        this.open_path(&directory, tr("接收目录", "received folder"), cx);
                     })),
                 ),
             );

@@ -48,6 +48,8 @@ pub(crate) enum WireMessage {
         current_uid: Option<String>,
         history_ttl_seconds: i32,
         mishare_save_dir: PathBuf,
+        #[serde(default)]
+        language: crate::i18n::LanguagePreference,
         server_pid: u32,
     },
     /// 客户端发起的强类型 RPC 请求。
@@ -81,6 +83,8 @@ pub(crate) enum ServerEvent {
         current_uid: Option<String>,
         history_ttl_seconds: i32,
         mishare_save_dir: PathBuf,
+        #[serde(default)]
+        language: crate::i18n::LanguagePreference,
     },
     /// 通知主界面进程置前并激活主窗口。
     ActivateWindow,
@@ -418,6 +422,9 @@ pub(crate) enum RpcRequest {
     },
     SettingsSetMishareSaveDir {
         path: PathBuf,
+    },
+    SettingsSetLanguage {
+        language: crate::i18n::LanguagePreference,
     },
 
     // 自动更新领域

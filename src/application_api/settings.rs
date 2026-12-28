@@ -6,13 +6,13 @@ use super::{
 use crate::ipc::protocol::{BoolSettingKey, RpcRequest, RpcResponse};
 use std::path::PathBuf;
 
-pub(crate) const RETENTION_OPTIONS: &[(i32, &str)] = &[
-    (3600, "1 小时"),
-    (43200, "12 小时"),
-    (86400, "24 小时"),
-    (604800, "7 天"),
-    (2592000, "30 天"),
-];
+/// 剪贴板历史保留时长可选秒数列表（文案经 `retention_label` 按当前语言动态派生）。
+pub(crate) const RETENTION_SECONDS: &[i32] = &[3600, 43200, 86400, 604800, 2592000];
+
+/// 返回保留时长秒数对应的双语展示标签。
+pub(crate) fn retention_label(seconds: i32) -> &'static str {
+    crate::i18n::common::retention_label(seconds)
+}
 
 macro_rules! bool_setters {
     ($($name:ident => ($key:ident, $command:ident)),+ $(,)?) => {
@@ -53,6 +53,7 @@ impl SettingsApi<'_> {
                     autostart_enabled: false,
                     clipboard_sync_enabled: true,
                     mishare_save_dir: ipc.mishare_save_dir().to_string_lossy().into_owned(),
+                    language: ipc.language(),
                 },
             };
         }
@@ -84,6 +85,7 @@ impl SettingsApi<'_> {
                     .to_string_lossy()
                     .into_owned()
             }),
+            language: rt.language(),
         }
     }
 
@@ -253,5 +255,21 @@ impl SettingsApi<'_> {
         self.0
             .run(move |rt| Ok(rt.set_mishare_save_dir(&path)?))
             .await
+    }
+
+    pub(crate) async fn set_language(
+        &self,
+        language: crate::i18n::LanguagePreference,
+    ) -> AppResult<()> {
+        if let Some(ipc) = self.0.ipc_client() {
+            return match ipc
+                .request_async(RpcRequest::SettingsSetLanguage { language })
+                .await?
+            {
+                RpcResponse::Unit => Ok(()),
+                _ => Err(AppClient::unexpected_ipc_response()),
+            };
+        }
+        self.0.run(move |rt| Ok(rt.set_language(language)?)).await
     }
 }

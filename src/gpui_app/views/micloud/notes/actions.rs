@@ -3,6 +3,7 @@
 use super::CloudNotesView;
 use crate::gpui_app::components::reset_scroll;
 use crate::gpui_app::store::Confirmable;
+use crate::i18n::{current_locale, tr, Locale};
 use gpui::Context;
 
 impl CloudNotesView {
@@ -59,7 +60,10 @@ impl CloudNotesView {
     /// 在笔记页内部切换条目或目录前，若有真实未保存修改则先触发保存并保留当前编辑区直到云端确认。
     pub(crate) fn flush_dirty_note_if_needed(&mut self, cx: &mut Context<Self>) -> bool {
         if self.note_saving {
-            self.show_toast("正在保存当前笔记，请稍候…", cx);
+            self.show_toast(
+                tr("正在保存当前笔记，请稍候…", "Saving current note, please wait…"),
+                cx,
+            );
             return false;
         }
         if self.is_dirty(cx) {
@@ -126,7 +130,13 @@ impl CloudNotesView {
                     if this.note_title_input.read(cx).text() != subject
                         || this.note_body_input.read(cx).note_content() != body
                     {
-                        this.show_toast("重新加载期间笔记已修改，仍保留本地草稿", cx);
+                        this.show_toast(
+                            tr(
+                                "重新加载期间笔记已修改，仍保留本地草稿",
+                                "Note was edited during reload; local draft kept",
+                            ),
+                            cx,
+                        );
                         return;
                     }
                 }
@@ -151,7 +161,13 @@ impl CloudNotesView {
                         this.note_editor_base = Some(detail);
                         this.load_note_images(cx);
                     }
-                    Err(err) => this.show_toast(format!("加载完整云笔记失败：{err}"), cx),
+                    Err(err) => this.show_toast(
+                        match current_locale() {
+                            Locale::ZhCn => format!("加载完整云笔记失败：{err}"),
+                            Locale::EnUs => format!("Failed to load full note: {err}"),
+                        },
+                        cx,
+                    ),
                 }
                 cx.notify();
             });
@@ -187,19 +203,28 @@ impl CloudNotesView {
             return;
         }
         if self.cloud_syncing(cx) {
-            self.show_toast("正在同步云服务，请稍后保存笔记", cx);
+            self.show_toast(
+                tr("正在同步云服务，请稍后保存笔记", "Cloud sync in progress; try saving shortly"),
+                cx,
+            );
             return;
         }
         let client = self.cloud_session(cx);
         if !client.is_current() {
-            self.show_toast("账号已变化，无法保存笔记", cx);
+            self.show_toast(
+                tr("账号已变化，无法保存笔记", "Account changed; unable to save note"),
+                cx,
+            );
             return;
         }
         let existing_note = if self.selected_note_id.as_deref() == Some("__new__") {
             None
         } else {
             let Some(note) = self.note_editor_base.clone() else {
-                self.show_toast("完整笔记尚未加载，无法保存", cx);
+                self.show_toast(
+                    tr("完整笔记尚未加载，无法保存", "Full note not loaded yet; unable to save"),
+                    cx,
+                );
                 return;
             };
             Some(note)
@@ -209,7 +234,10 @@ impl CloudNotesView {
         let content = input.note_content();
         let pending = input.pending_images();
         if subject.is_empty() && input.text().trim().is_empty() {
-            self.show_toast("笔记标题和正文不能同时为空", cx);
+            self.show_toast(
+                tr("笔记标题和正文不能同时为空", "Note title and body cannot both be empty"),
+                cx,
+            );
             return;
         }
         let final_subject = subject;
@@ -284,12 +312,18 @@ impl CloudNotesView {
                         });
                         this.selected_note_id = Some(sid);
                         this.persist_cloud(cx);
-                        this.show_toast("云笔记已保存并同步", cx);
+                        this.show_toast(tr("云笔记已保存并同步", "Note saved and synced"), cx);
                         this.auto_save_dirty_note_in_background(cx);
                     }
                     Err(err) => {
                         this.auto_save_pending = false;
-                        this.show_toast(format!("保存云笔记失败：{err}"), cx);
+                        this.show_toast(
+                            match current_locale() {
+                                Locale::ZhCn => format!("保存云笔记失败：{err}"),
+                                Locale::EnUs => format!("Failed to save note: {err}"),
+                            },
+                            cx,
+                        );
                     }
                 }
                 cx.notify();
@@ -305,7 +339,10 @@ impl CloudNotesView {
         cx: &mut Context<Self>,
     ) {
         if self.note_saving {
-            self.show_toast("请等待笔记保存结束", cx);
+            self.show_toast(
+                tr("请等待笔记保存结束", "Please wait for the note to finish saving"),
+                cx,
+            );
             return;
         }
         let client = self.cloud_session(cx);
@@ -344,10 +381,16 @@ impl CloudNotesView {
                             this.select_cloud_note(next, cx);
                         }
                         this.persist_cloud(cx);
-                        this.show_toast("已移入最近删除", cx);
+                        this.show_toast(tr("已移入最近删除", "Moved to Recently Deleted"), cx);
                     }
                     Err(err) => {
-                        this.show_toast(format!("删除云笔记失败：{err}"), cx);
+                        this.show_toast(
+                            match current_locale() {
+                                Locale::ZhCn => format!("删除云笔记失败：{err}"),
+                                Locale::EnUs => format!("Failed to delete note: {err}"),
+                            },
+                            cx,
+                        );
                     }
                 }
                 cx.notify();
@@ -359,7 +402,7 @@ impl CloudNotesView {
     pub(crate) fn create_cloud_note_folder(&mut self, cx: &mut Context<Self>) {
         let name = self.note_folder_input.read(cx).text().trim().to_owned();
         if name.is_empty() {
-            self.show_toast("请输入新文件夹名称", cx);
+            self.show_toast(tr("请输入新文件夹名称", "Please enter a folder name"), cx);
             return;
         }
         let client = self.cloud_session(cx);
@@ -378,10 +421,16 @@ impl CloudNotesView {
                             snapshot.note_folders.insert(0, folder);
                         });
                         this.persist_cloud(cx);
-                        this.show_toast("已创建云笔记文件夹", cx);
+                        this.show_toast(tr("已创建云笔记文件夹", "Folder created"), cx);
                     }
                     Err(err) => {
-                        this.show_toast(format!("创建文件夹失败：{err}"), cx);
+                        this.show_toast(
+                            match current_locale() {
+                                Locale::ZhCn => format!("创建文件夹失败：{err}"),
+                                Locale::EnUs => format!("Failed to create folder: {err}"),
+                            },
+                            cx,
+                        );
                     }
                 }
                 cx.notify();
@@ -414,10 +463,16 @@ impl CloudNotesView {
                             this.selected_note_folder_id = None;
                         }
                         this.persist_cloud(cx);
-                        this.show_toast("已删除文件夹", cx);
+                        this.show_toast(tr("已删除文件夹", "Folder deleted"), cx);
                     }
                     Err(err) => {
-                        this.show_toast(format!("删除文件夹失败：{err}"), cx);
+                        this.show_toast(
+                            match current_locale() {
+                                Locale::ZhCn => format!("删除文件夹失败：{err}"),
+                                Locale::EnUs => format!("Failed to delete folder: {err}"),
+                            },
+                            cx,
+                        );
                     }
                 }
                 cx.notify();
@@ -458,10 +513,16 @@ impl CloudNotesView {
                             this.select_cloud_note(next, cx);
                         }
                         this.persist_cloud(cx);
-                        this.show_toast("已恢复", cx);
+                        this.show_toast(tr("已恢复", "Restored"), cx);
                     }
                     Err(err) => {
-                        this.show_toast(format!("恢复失败：{err}"), cx);
+                        this.show_toast(
+                            match current_locale() {
+                                Locale::ZhCn => format!("恢复失败：{err}"),
+                                Locale::EnUs => format!("Restore failed: {err}"),
+                            },
+                            cx,
+                        );
                     }
                 }
                 cx.notify();
@@ -499,10 +560,16 @@ impl CloudNotesView {
                             this.select_cloud_note(next, cx);
                         }
                         this.persist_cloud(cx);
-                        this.show_toast("已永久删除", cx);
+                        this.show_toast(tr("已永久删除", "Permanently deleted"), cx);
                     }
                     Err(err) => {
-                        this.show_toast(format!("永久删除失败：{err}"), cx);
+                        this.show_toast(
+                            match current_locale() {
+                                Locale::ZhCn => format!("永久删除失败：{err}"),
+                                Locale::EnUs => format!("Permanent delete failed: {err}"),
+                            },
+                            cx,
+                        );
                     }
                 }
                 cx.notify();

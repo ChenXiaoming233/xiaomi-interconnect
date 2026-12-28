@@ -219,6 +219,44 @@ impl Runtime {
             "config.tray_flash.get" => service_api_success(serde_json::json!({
                 "enabled": self.tray_flash_enabled(),
             })),
+            "config.language.get" => service_api_success(serde_json::json!({
+                "language": self.language().as_code(),
+            })),
+            "config.language.set" => {
+                let Some(raw) = request
+                    .params
+                    .get("language")
+                    .and_then(serde_json::Value::as_str)
+                else {
+                    return Some(service_api_failure(
+                        "invalid_params",
+                        "Language code is required",
+                    ));
+                };
+                let parsed = match serde_json::from_value::<crate::i18n::LanguagePreference>(
+                    serde_json::Value::String(raw.to_owned()),
+                ) {
+                    Ok(lang) => lang,
+                    Err(_) => {
+                        return Some(service_api_failure(
+                            "invalid_params",
+                            "Unsupported language code",
+                        ));
+                    }
+                };
+                match self.set_language(parsed) {
+                    Ok(()) => service_api_success(serde_json::json!({
+                        "language": self.language().as_code(),
+                    })),
+                    Err(error) => {
+                        self.set_last_error(format!("Save language setting failed: {error}"));
+                        self.daemon_failure(
+                            "settings_save_failed",
+                            "Unable to save language setting",
+                        )
+                    }
+                }
+            }
             "config.tray_flash.set" => {
                 let Some(enabled) = request
                     .params

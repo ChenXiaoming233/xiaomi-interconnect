@@ -1,7 +1,8 @@
 //! 小米云快照、账号边界和全量同步；页面不拥有独立的云数据副本。
 
 use super::{FeedbackBus, RuntimeStore};
-use crate::application_api::{events::Domain, CloudSnapshot, CloudSession};
+use crate::application_api::{events::Domain, CloudSession, CloudSnapshot};
+use crate::i18n::{current_locale, tr, Locale};
 use gpui::{App, Context, Entity};
 use std::sync::Arc;
 
@@ -145,8 +146,9 @@ impl CloudStore {
         }
         let client = self.session(cx);
         if !client.is_current() {
-            self.feedback
-                .update(cx, |bus, cx| bus.toast("请先登录小米账号".into(), cx));
+            self.feedback.update(cx, |bus, cx| {
+                bus.toast(tr("请先登录小米账号", "Please sign in to your Xiaomi Account").into(), cx)
+            });
             return;
         }
         let session = client.clone();
@@ -169,19 +171,28 @@ impl CloudStore {
                         this.snapshot = Arc::new(snapshot);
                         session.save_snapshot(this.snapshot.clone());
                         if this.snapshot.sync_errors.is_empty() {
-                            "已同步小米云服务数据".into()
+                            tr("已同步小米云服务数据", "Xiaomi Cloud synced").into()
                         } else {
-                            let msg = format!(
-                                "部分云服务同步失败（已保留旧缓存）：{}",
-                                this.snapshot.sync_errors.join("、")
-                            );
+                            let sep = tr("、", ", ");
+                            let joined = this.snapshot.sync_errors.join(sep);
+                            let msg = match current_locale() {
+                                Locale::ZhCn => {
+                                    format!("部分云服务同步失败（已保留旧缓存）：{joined}")
+                                }
+                                Locale::EnUs => {
+                                    format!("Some cloud services failed to sync (cached data kept): {joined}")
+                                }
+                            };
                             this.error = Some(msg.clone());
                             msg
                         }
                     }
                     Err(err) => {
                         this.error = Some(err.to_string());
-                        format!("云服务同步失败：{err}")
+                        match current_locale() {
+                            Locale::ZhCn => format!("云服务同步失败：{err}"),
+                            Locale::EnUs => format!("Cloud sync failed: {err}"),
+                        }
                     }
                 };
                 this.feedback.update(cx, |bus, cx| bus.toast(message, cx));

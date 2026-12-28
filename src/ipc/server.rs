@@ -170,7 +170,15 @@ struct ServerState {
 }
 
 impl ServerState {
-    fn state_sync_fields(&self) -> (u64, Option<String>, i32, PathBuf) {
+    fn state_sync_fields(
+        &self,
+    ) -> (
+        u64,
+        Option<String>,
+        i32,
+        PathBuf,
+        crate::i18n::LanguagePreference,
+    ) {
         let account_generation = self.client.account().generation();
         let current_uid = self
             .runtime
@@ -179,16 +187,18 @@ impl ServerState {
             .map(|cred| cred.user_id);
         let history_ttl_seconds = self.runtime.get_history_ttl_seconds();
         let mishare_save_dir = self.client.transfer().save_dir();
+        let language = self.runtime.language();
         (
             account_generation,
             current_uid,
             history_ttl_seconds,
             mishare_save_dir,
+            language,
         )
     }
 
     fn build_hello_ack(&self) -> WireMessage {
-        let (account_generation, current_uid, history_ttl_seconds, mishare_save_dir) =
+        let (account_generation, current_uid, history_ttl_seconds, mishare_save_dir, language) =
             self.state_sync_fields();
         WireMessage::HelloAck {
             build_id: runtime_build_id().to_string(),
@@ -197,18 +207,20 @@ impl ServerState {
             current_uid,
             history_ttl_seconds,
             mishare_save_dir,
+            language,
             server_pid: std::process::id(),
         }
     }
 
     fn build_state_sync(&self) -> ServerEvent {
-        let (account_generation, current_uid, history_ttl_seconds, mishare_save_dir) =
+        let (account_generation, current_uid, history_ttl_seconds, mishare_save_dir, language) =
             self.state_sync_fields();
         ServerEvent::StateSync {
             account_generation,
             current_uid,
             history_ttl_seconds,
             mishare_save_dir,
+            language,
         }
     }
     fn enqueue_or_broadcast_open_mishare_send(&self, paths: Vec<PathBuf>) {
@@ -735,7 +747,7 @@ async fn dispatch_request(
         }
         RpcRequest::AccountLogout => {
             client.account().logout().await?;
-            let (account_generation, current_uid, _, _) = state.state_sync_fields();
+            let (account_generation, current_uid, _, _, _) = state.state_sync_fields();
             Ok(RpcResponse::AccountLoggedOut {
                 account_generation,
                 current_uid,
@@ -762,7 +774,7 @@ async fn dispatch_request(
                     .clone()
             };
             let outcome = session.submit(action, account, secret, remember).await?;
-            let (account_generation, current_uid, _, _) = state.state_sync_fields();
+            let (account_generation, current_uid, _, _, _) = state.state_sync_fields();
             Ok(RpcResponse::LoginOutcome {
                 outcome,
                 account_generation,
@@ -823,7 +835,7 @@ async fn dispatch_request(
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .finish(session_id);
             let outcome = result?;
-            let (account_generation, current_uid, _, _) = state.state_sync_fields();
+            let (account_generation, current_uid, _, _, _) = state.state_sync_fields();
             Ok(RpcResponse::QrWaitOutcome {
                 outcome,
                 account_generation,
@@ -1329,6 +1341,10 @@ async fn dispatch_request(
         }
         RpcRequest::SettingsSetMishareSaveDir { path } => {
             client.settings().set_mishare_save_dir(path).await?;
+            Ok(RpcResponse::Unit)
+        }
+        RpcRequest::SettingsSetLanguage { language } => {
+            client.settings().set_language(language).await?;
             Ok(RpcResponse::Unit)
         }
 

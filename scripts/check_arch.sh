@@ -704,6 +704,75 @@ then
     FAILED=1
 fi
 
+# 多语言（i18n）单源与防漂移门禁
+check_absent \
+    "src/i18n/ 必须保持零上层依赖，禁止引用 gpui/runtime/services/application_api/daemon/ipc 等模块" \
+    -U '\b(crate|super)\s*::\s*(gpui_app|runtime|services|application_api|continuity|bluetooth|platform|daemon|ipc)\b|\bgpui\s*::' \
+    src/i18n/ --glob '*.rs'
+
+check_absent \
+    "除控制中心通用设置页外，src/gpui_app/views/ 禁止直接修改语言偏好" \
+    '\bset_language_preference\s*\(' \
+    src/gpui_app/views/ --glob '*.rs' --glob '!**/control_center/general.rs' --glob '!**/*_tests.rs' --glob '!**/tests.rs'
+
+if ! python3 - <<'PY'
+import pathlib, re, sys
+
+CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+TR_CALL_RE = re.compile(
+    r'\btr\s*\(\s*"((?:\\.|[^"\\])*)"\s*,\s*"((?:\\.|[^"\\])*)"\s*,?\s*\)',
+    re.S,
+)
+TEXT_INPUT_ZH_RE = re.compile(r'TextInput::new\s*\(\s*cx\s*,\s*"[^"]*[\u4e00-\u9fff]')
+
+scan_targets = [
+    pathlib.Path("src/gpui_app"),
+    pathlib.Path("src/daemon/tray.rs"),
+    pathlib.Path("src/host/notify.rs"),
+    pathlib.Path("src/host/notify"),
+    pathlib.Path("src/application_api/error.rs"),
+    pathlib.Path("src/application_api/settings.rs"),
+]
+
+files = []
+for target in scan_targets:
+    if target.is_file():
+        files.append(target)
+    elif target.is_dir():
+        files.extend(sorted(target.rglob("*.rs")))
+
+errors = []
+for path in files:
+    rel = path.as_posix()
+    if rel.endswith("_tests.rs") or rel.endswith("/tests.rs") or rel.endswith("test_support.rs"):
+        continue
+    text = path.read_text(encoding="utf-8")
+    # 仅检查生产代码部分（截断 #[cfg(test)] / #[cfg(all(test...))] 之后）
+    split_match = re.search(r'^\s*#\[cfg\((?:all\()?\s*test\b', text, re.M)
+    prod = text[: split_match.start()] if split_match else text
+
+    # 1. 禁止 TextInput::new(cx, "<中文>")，必须改用 TextInput::new_localized
+    for m in TEXT_INPUT_ZH_RE.finditer(prod):
+        line = prod.count("\n", 0, m.start()) + 1
+        errors.append(f"{rel}:{line}: TextInput 占位文案含中文，请使用 TextInput::new_localized")
+
+    # 2. 校验 tr("zh", "en") 第二参数非空且不含中文
+    for m in TR_CALL_RE.finditer(prod):
+        en = m.group(2)
+        if not en.strip() or CJK_RE.search(en):
+            line = prod.count("\n", 0, m.start()) + 1
+            errors.append(f"{rel}:{line}: tr() 英文参数为空或包含中文: {en!r}")
+
+if errors:
+    print("[门禁失败] 多语言静态防漂移检查未通过：", file=sys.stderr)
+    for err in errors[:30]:
+        print("  " + err, file=sys.stderr)
+    sys.exit(1)
+PY
+then
+    FAILED=1
+fi
+
 if [[ "$FAILED" -ne 0 ]]; then
     echo "架构防回退门禁检查未通过。" >&2
     exit 1

@@ -717,3 +717,55 @@ fn diagnostics_wifi_card_renders_two_stage_self_test_controls(cx: &mut TestAppCo
     assert!(cx.debug_bounds("diag-wifi-selftest-stage2").is_none());
     assert!(cx.debug_bounds("diag-wifi-selftest-grade").is_some());
 }
+
+#[gpui::test]
+async fn language_switch_updates_settings_placeholder_and_bounds_live(cx: &mut TestAppContext) {
+    use crate::i18n::{current_locale, set_language_preference, LanguagePreference, Locale};
+
+    cx.background_executor.allow_parking();
+    let backend = TestBackend::new();
+    let (view, cx) = cx.add_window_view(|_, cx| settings(backend.client.clone(), cx));
+    cx.simulate_resize(crate::gpui_app::workspace_window_sizes(true).1);
+    cx.run_until_parked();
+
+    click("ctrl-nav-general", cx);
+    let panel = cx.debug_bounds("settings-panel").unwrap();
+    let close = cx.debug_bounds("settings-close").unwrap();
+    let lang = cx.debug_bounds("settings-language").unwrap();
+    assert!(lang.right() <= close.right() && lang.bottom() < panel.bottom());
+
+    // 点击右侧选项切换为 English。
+    let en_point = point(lang.left() + lang.size.width * 0.85, lang.center().y);
+    cx.simulate_click(en_point, Default::default());
+    cx.condition(&view, |view, _| {
+        !view.setting_in_progress && view.pending_settings.is_empty()
+    })
+    .await;
+    cx.run_until_parked();
+    assert_eq!(current_locale(), Locale::EnUs);
+    assert_eq!(
+        view.read_with(cx, |view, cx| view.snapshot(cx).language),
+        LanguagePreference::EnUs
+    );
+    assert_eq!(
+        view.read_with(cx, |view, cx| view.device_name_input.read(cx).placeholder_text()),
+        "Enter device name"
+    );
+    let lang_en = cx.debug_bounds("settings-language").unwrap();
+    assert!(lang_en.right() <= close.right());
+
+    // 切回简体中文，避免影响后续状态。
+    let zh_point = lang_en.center();
+    cx.simulate_click(zh_point, Default::default());
+    cx.condition(&view, |view, _| {
+        !view.setting_in_progress && view.pending_settings.is_empty()
+    })
+    .await;
+    cx.run_until_parked();
+    assert_eq!(current_locale(), Locale::ZhCn);
+    assert_eq!(
+        view.read_with(cx, |view, cx| view.snapshot(cx).language),
+        LanguagePreference::ZhCn
+    );
+    set_language_preference(LanguagePreference::System);
+}

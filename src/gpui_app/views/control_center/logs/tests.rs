@@ -15,6 +15,23 @@ fn click(id: &'static str, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+#[tokio::test]
+async fn english_kcp_log_labels_keep_searchable_metric_keys() {
+    let backend = TestBackend::new();
+    backend.seed_diagnostic_logs();
+    let report = backend.client.diagnostics().logs(None).await.unwrap().unwrap();
+    let row = report
+        .rows
+        .into_iter()
+        .find(|row| row.metrics.kcp.as_deref().is_some_and(|kcp| kcp.quota_pct.is_some()))
+        .unwrap();
+    let line = crate::i18n::with_test_locale(Locale::EnUs, || Line::new(row));
+    assert!(line.detail.contains("File 1234567"));
+    assert!(line.title.contains("Quota 30%"));
+    assert!(line.title.contains("Retransmissions: 3"));
+    assert!(line.full.contains("kcp_file_id=1234567"));
+}
+
 #[gpui::test]
 async fn diagnostic_actions_are_scoped_to_the_panel(cx: &mut TestAppContext) {
     cx.background_executor.allow_parking();

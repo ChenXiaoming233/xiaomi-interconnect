@@ -166,6 +166,9 @@ impl Runtime {
 
     fn open_internal(data_dir: &Path, test_isolation: bool) -> anyhow::Result<Arc<Self>> {
         let config = AppConfig::load_or_default(data_dir.to_path_buf());
+        if !test_isolation {
+            crate::i18n::set_language_preference(config.language);
+        }
         let _ = crate::services::clipboard::history::clear_outbound_staging_dir(&config.data_dir);
         let db = Arc::new(Database::open(&config.db_path())?);
         if !config.persist_clipboard_history {
@@ -596,6 +599,26 @@ impl Runtime {
 
     pub(crate) fn set_tray_flash_enabled(&self, enabled: bool) -> anyhow::Result<()> {
         self.update_config(|config| config.tray_flash_enabled = enabled)?;
+        self.clipboard.tray_flash_changed.notify_one();
+        Ok(())
+    }
+
+    /// 读取当前持久化的应用语言偏好。
+    pub(crate) fn language(&self) -> crate::i18n::LanguagePreference {
+        self.settings
+            .read()
+            .map(|config| config.language)
+            .unwrap_or_default()
+    }
+
+    /// 持久化应用语言偏好、同步当前进程语言镜像并通知设置与托盘订阅者。
+    pub(crate) fn set_language(
+        &self,
+        language: crate::i18n::LanguagePreference,
+    ) -> anyhow::Result<()> {
+        self.update_config(|config| config.language = language)?;
+        #[cfg(not(test))]
+        crate::i18n::set_language_preference(language);
         self.clipboard.tray_flash_changed.notify_one();
         Ok(())
     }

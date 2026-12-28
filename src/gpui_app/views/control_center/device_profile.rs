@@ -19,36 +19,55 @@ use gpui::{div, prelude::*, px, svg, Context, Div, InteractiveElement, StatefulI
 
 fn macbook_status(state: MacBookCredentials) -> &'static str {
     match state {
-        MacBookCredentials::SignedOut => "未登录",
-        MacBookCredentials::Missing => "未配置",
-        MacBookCredentials::Present => "待校验",
-        MacBookCredentials::Invalid => "校验失败",
-        MacBookCredentials::Ready => "已就绪",
+        MacBookCredentials::SignedOut => crate::i18n::tr("未登录", "Signed Out"),
+        MacBookCredentials::Missing => crate::i18n::tr("未配置", "Not Configured"),
+        MacBookCredentials::Present => crate::i18n::tr("待校验", "Pending Verification"),
+        MacBookCredentials::Invalid => crate::i18n::tr("校验失败", "Verification Failed"),
+        MacBookCredentials::Ready => crate::i18n::tr("已就绪", "Ready"),
     }
 }
 
 pub(super) fn diagnostic_rows(state: DeviceProfileState) -> [(&'static str, String); 3] {
     let mode_label = match state.mode {
-        DeviceMode::XiaomiPc => "小米电脑",
+        DeviceMode::XiaomiPc => crate::i18n::tr("小米电脑", "Xiaomi PC"),
         DeviceMode::MacBook => "MacBook",
-        DeviceMode::XiaomiPad => "小米平板",
+        DeviceMode::XiaomiPad => crate::i18n::tr("小米平板", "Xiaomi Pad"),
     };
-    let ready = if state.identity_ready { "已就绪" } else { "未就绪" };
+    let ready = if state.identity_ready {
+        crate::i18n::tr("已就绪", "Ready")
+    } else {
+        crate::i18n::tr("未就绪", "Not Ready")
+    };
     let network = match state.wifi_direct_mode {
-        WifiDirectMode::LanOnly => "仅使用局域网",
-        WifiDirectMode::ConcurrentOnly => "智能连接（不断网）",
+        WifiDirectMode::LanOnly => crate::i18n::tr("仅使用局域网", "LAN Only"),
+        WifiDirectMode::ConcurrentOnly => {
+            crate::i18n::tr("智能连接（不断网）", "Smart Connect (Keep Wi-Fi)")
+        }
         WifiDirectMode::AllowSwitch => {
             if state.confirm_network_switch {
-                "允许切换网络（切网前确认）"
+                crate::i18n::tr(
+                    "允许切换网络（切网前确认）",
+                    "Allow Network Switch (Ask First)",
+                )
             } else {
-                "允许切换网络（结束后恢复原网）"
+                crate::i18n::tr(
+                    "允许切换网络（结束后恢复原网）",
+                    "Allow Network Switch (Restore After)",
+                )
             }
         }
     };
+    let mode_display = match crate::i18n::current_locale() {
+        crate::i18n::Locale::ZhCn => format!("{mode_label}（{ready}）"),
+        crate::i18n::Locale::EnUs => format!("{mode_label} ({ready})"),
+    };
     [
-        ("当前身份", format!("{mode_label}（{ready}）")),
-        ("独立证书", macbook_status(state.macbook_credentials).into()),
-        ("网络策略", network.into()),
+        (crate::i18n::tr("当前身份", "Identity"), mode_display),
+        (
+            crate::i18n::tr("独立证书", "Standalone Cert"),
+            macbook_status(state.macbook_credentials).into(),
+        ),
+        (crate::i18n::tr("网络策略", "Network Policy"), network.into()),
     ]
 }
 
@@ -56,9 +75,9 @@ impl ControlCenterModal {
     pub(super) fn device_mode_row(&self, palette: ThemePalette, cx: &Context<Self>) -> Div {
         let profile = self.snapshot(cx).device_profile;
         let options = [
-            (DeviceMode::XiaomiPc, "小米电脑"),
+            (DeviceMode::XiaomiPc, crate::i18n::tr("小米电脑", "Xiaomi PC")),
             (DeviceMode::MacBook, "MacBook"),
-            (DeviceMode::XiaomiPad, "小米平板"),
+            (DeviceMode::XiaomiPad, crate::i18n::tr("小米平板", "Xiaomi Pad")),
         ].into_iter().enumerate().map(|(idx, (mode, label))| SegmentedOption {
             id: ("ctrl-device-mode", idx).into(),
             label: label.into(),
@@ -71,12 +90,21 @@ impl ControlCenterModal {
                 if mode == DeviceMode::MacBook {
                     match current.macbook_credentials {
                         MacBookCredentials::SignedOut => {
-                            this.show_toast("请先登录小米账号后再切换 MacBook 身份", cx);
+                            this.show_toast(
+                                crate::i18n::tr(
+                                    "请先登录小米账号后再切换 MacBook 身份",
+                                    "Sign in to your Xiaomi Account before switching to MacBook identity",
+                                ),
+                                cx,
+                            );
                             return;
                         }
                         MacBookCredentials::Missing => {
                             this.show_toast(
-                                "尚未申请 MacBook 独立证书，请先在下方点击「申请独立证书」后再切换",
+                                crate::i18n::tr(
+                                    "尚未申请 MacBook 独立证书，请先在下方点击「申请独立证书」后再切换",
+                                    "No MacBook standalone certificate yet. Click Request Certificate below first.",
+                                ),
                                 cx,
                             );
                             return;
@@ -89,23 +117,33 @@ impl ControlCenterModal {
                 this.update_setting(
                     |_| {},
                     move |client| async move { client.settings().set_device_mode(mode).await },
-                    Some("已切换设备身份"),
-                    "切换设备身份失败",
+                    Some(crate::i18n::tr("已切换设备身份", "Device identity switched")),
+                    crate::i18n::tr("切换设备身份失败", "Failed to switch device identity"),
                     cx,
                 );
             })),
         }).collect();
         let protocol = match profile.mode {
-            DeviceMode::XiaomiPc => "电脑管家兼容协议",
-            DeviceMode::MacBook => "Mac 互联协议",
-            DeviceMode::XiaomiPad => "平板兼容协议",
+            DeviceMode::XiaomiPc => crate::i18n::tr("电脑管家兼容协议", "PC Manager protocol"),
+            DeviceMode::MacBook => crate::i18n::tr("Mac 互联协议", "Mac Interconnect protocol"),
+            DeviceMode::XiaomiPad => crate::i18n::tr("平板兼容协议", "Tablet protocol"),
         };
         let status = match profile.macbook_credentials {
-            MacBookCredentials::SignedOut => "未登录",
-            MacBookCredentials::Missing => "MacBook 未配置",
-            MacBookCredentials::Present => "MacBook 待校验",
-            MacBookCredentials::Invalid => "MacBook 校验失败",
-            MacBookCredentials::Ready => "已就绪",
+            MacBookCredentials::SignedOut => crate::i18n::tr("未登录", "Signed Out"),
+            MacBookCredentials::Missing => {
+                crate::i18n::tr("MacBook 未配置", "MacBook not configured")
+            }
+            MacBookCredentials::Present => {
+                crate::i18n::tr("MacBook 待校验", "MacBook pending check")
+            }
+            MacBookCredentials::Invalid => {
+                crate::i18n::tr("MacBook 校验失败", "MacBook check failed")
+            }
+            MacBookCredentials::Ready => crate::i18n::tr("已就绪", "Ready"),
+        };
+        let summary_text = match crate::i18n::current_locale() {
+            crate::i18n::Locale::ZhCn => format!("{protocol}，{status}"),
+            crate::i18n::Locale::EnUs => format!("{protocol}, {status}"),
         };
         let description = div()
             .flex_1()
@@ -118,14 +156,14 @@ impl ControlCenterModal {
                     .debug_selector(|| "settings-device-mode-title".into())
                     .text_size(px(FONT_BODY_LG))
                     .text_color(palette.text_primary)
-                    .child("设备身份"),
+                    .child(crate::i18n::tr("设备身份", "Device Identity")),
             )
             .child(
                 div()
                     .debug_selector(|| "settings-device-mode-summary".into())
                     .text_size(px(FONT_CAPTION))
                     .text_color(palette.text_secondary)
-                    .child(format!("{protocol}，{status}")),
+                    .child(summary_text),
             );
         div()
             .w_full()
@@ -158,13 +196,23 @@ impl ControlCenterModal {
         let generation = self.client.account().generation();
         let key = format!("macbook-enrol-{generation}");
         let confirming = self.confirm.as_deref() == Some(&key);
-        let label = if confirming { "确认向小米申请" } else { "申请独立证书" };
+        let label = if confirming {
+            crate::i18n::tr("确认向小米申请", "Confirm Request")
+        } else {
+            crate::i18n::tr("申请独立证书", "Request Certificate")
+        };
         div().w_full().flex().items_center().justify_between().gap_2().py_1()
             .child(div().flex_1().min_w_0().text_size(px(FONT_CAPTION)).text_color(palette.text_secondary)
                 .child(if confirming {
-                    "将用当前小米账号向小米申请新的 MacBook 证书，保留电脑证书。"
+                    crate::i18n::tr(
+                        "将用当前小米账号向小米申请新的 MacBook 证书，保留电脑证书。",
+                        "Request a new MacBook certificate with your current Xiaomi Account while keeping the PC certificate.",
+                    )
                 } else {
-                    "首次使用 MacBook 须单独授权申请，切换身份不会自动申请。"
+                    crate::i18n::tr(
+                        "首次使用 MacBook 须单独授权申请，切换身份不会自动申请。",
+                        "First-time MacBook use requires explicit enrolment; switching identity will not enrol automatically.",
+                    )
                 }))
             .child(ui_button("ctrl-enrol-macbook", label,
                 if confirming { ButtonVariant::AccentTint } else { ButtonVariant::Subtle },
@@ -180,11 +228,22 @@ impl ControlCenterModal {
                     {
                         return;
                     }
-                    view.show_toast("正在申请 MacBook 独立证书", cx);
+                    view.show_toast(
+                        crate::i18n::tr(
+                            "正在申请 MacBook 独立证书",
+                            "Requesting MacBook standalone certificate",
+                        ),
+                        cx,
+                    );
                     view.update_setting(
                         |_| {},
                         move |client| async move { client.settings().enrol_new_macbook(generation).await },
-                        Some("MacBook 独立证书已就绪"), "申请独立证书失败", cx,
+                        Some(crate::i18n::tr(
+                            "MacBook 独立证书已就绪",
+                            "MacBook standalone certificate is ready",
+                        )),
+                        crate::i18n::tr("申请独立证书失败", "Failed to request certificate"),
+                        cx,
                     );
                 })))
     }
@@ -211,7 +270,7 @@ impl ControlCenterModal {
                     .await
             },
             None,
-            "保存网络连接模式失败",
+            crate::i18n::tr("保存网络连接模式失败", "Failed to save network mode"),
             cx,
         );
     }
@@ -237,7 +296,7 @@ impl ControlCenterModal {
                     .await
             },
             None,
-            "保存高级网络设置失败",
+            crate::i18n::tr("保存高级网络设置失败", "Failed to save advanced network settings"),
             cx,
         );
     }
@@ -255,22 +314,31 @@ impl ControlCenterModal {
                 WifiDirectMode::ConcurrentOnly,
                 "ctrl-wifi-mode-concurrent",
                 "settings-wifi-mode-concurrent",
-                "智能连接（推荐）",
-                "保持当前 Wi-Fi，支持时可并发直连，也可使用局域网或蓝牙传输",
+                crate::i18n::tr("智能连接（推荐）", "Smart Connect (Recommended)"),
+                crate::i18n::tr(
+                    "保持当前 Wi-Fi，支持时可并发直连，也可使用局域网或蓝牙传输",
+                    "Stay on Wi-Fi. Use a direct connection when supported, or transfer over LAN or Bluetooth.",
+                ),
             ),
             (
                 WifiDirectMode::LanOnly,
                 "ctrl-wifi-mode-lan-only",
                 "settings-wifi-mode-lan-only",
-                "仅使用局域网",
-                "仅使用现有局域网传输，不建立 Wi-Fi Direct 也不回退蓝牙互传；剪贴板与响铃照常",
+                crate::i18n::tr("仅使用局域网", "LAN Only"),
+                crate::i18n::tr(
+                    "仅使用现有局域网传输，不建立 Wi-Fi Direct 也不回退蓝牙互传；剪贴板与响铃照常",
+                    "Transfer over existing LAN only; disable Wi-Fi Direct and Bluetooth fallback for file transfer",
+                ),
             ),
             (
                 WifiDirectMode::AllowSwitch,
                 "ctrl-wifi-mode-allow-switch",
                 "settings-wifi-mode-allow-switch",
-                "允许切换网络",
-                "局域网与并发直连均不可用时，允许临时切入手机直连网络并在结束后尝试恢复原网",
+                crate::i18n::tr("允许切换网络", "Allow Network Switch"),
+                crate::i18n::tr(
+                    "局域网与并发直连均不可用时，允许临时切入手机直连网络并在结束后尝试恢复原网",
+                    "Temporarily join phone Wi-Fi Direct when LAN and concurrent direct are unavailable, then restore Wi-Fi",
+                ),
             ),
         ];
 
@@ -354,8 +422,11 @@ impl ControlCenterModal {
         let advanced_card = card(palette)
             .child(ui_switch_row_enabled(
                 "ctrl-prefer-lan-concurrent",
-                "同网始终优先局域网",
-                Some("关闭后，同网发送文件时优先尝试不切换当前 Wi-Fi 的直连"),
+                crate::i18n::tr("同网始终优先局域网", "Prefer LAN on Same Network"),
+                Some(crate::i18n::tr(
+                    "关闭后，同网发送文件时优先尝试不切换当前 Wi-Fi 的直连",
+                    "When off, try a direct transfer first on the same network without switching Wi-Fi",
+                )),
                 advanced.prefer_lan_when_concurrent,
                 true,
                 false,
@@ -369,8 +440,11 @@ impl ControlCenterModal {
             ))
             .child(ui_switch_row_enabled(
                 "ctrl-adaptive-rate-limit",
-                "自动调整传输速度",
-                Some("根据主网排队延迟与重传自动限速，保护日常上网体验"),
+                crate::i18n::tr("自动调整传输速度", "Adaptive Transfer Speed"),
+                Some(crate::i18n::tr(
+                    "根据主网排队延迟与重传自动限速，保护日常上网体验",
+                    "Throttle transfers based on primary network latency to keep browsing smooth",
+                )),
                 advanced.adaptive_rate_limit,
                 true,
                 false,
@@ -384,8 +458,11 @@ impl ControlCenterModal {
             ))
             .child(ui_switch_row_enabled(
                 "ctrl-prioritize-mirror",
-                "投屏播放优先",
-                Some("投屏期间优先保障流畅度，自动抑制文件互传并暂停后台扫描"),
+                crate::i18n::tr("投屏播放优先", "Prioritize Screen Mirroring"),
+                Some(crate::i18n::tr(
+                    "投屏期间优先保障流畅度，自动抑制文件互传并暂停后台扫描",
+                    "Keep mirroring smooth by pacing file transfers and pausing background scans",
+                )),
                 advanced.prioritize_mirror,
                 true,
                 false,
@@ -406,9 +483,10 @@ impl ControlCenterModal {
                         .border_color(palette.surface_hover)
                         .text_size(px(FONT_CAPTION))
                         .text_color(palette.text_secondary)
-                        .child(
+                        .child(crate::i18n::tr(
                             "提示：小米电脑 / 平板身份下手机发起互传仍会请求 P2P 直连；如需纯局域网无切网互传，建议在上方申请独立证书后切换为「MacBook」身份。",
-                        ),
+                            "Tip: Phone transfers to Xiaomi PC/Pad identities may still request P2P. For pure LAN transfers without switching Wi-Fi, enrol and switch to MacBook identity above.",
+                        )),
                 )
             })
             .child(
@@ -432,7 +510,10 @@ impl ControlCenterModal {
                             .min_w_0()
                             .text_size(px(FONT_BODY_LG))
                             .text_color(palette.text_primary)
-                            .child("无线网卡兼容性诊断"),
+                            .child(crate::i18n::tr(
+                                "无线网卡兼容性诊断",
+                                "Wi-Fi Compatibility Diagnostics",
+                            )),
                     )
                     .child(
                         svg()
@@ -456,7 +537,10 @@ impl ControlCenterModal {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .child(ui_section_label("网络与直连", palette))
+                    .child(ui_section_label(
+                        crate::i18n::tr("网络与直连", "Network & Direct"),
+                        palette,
+                    ))
                     .child(mode_card),
             )
             .child(
@@ -464,7 +548,10 @@ impl ControlCenterModal {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .child(ui_section_label("高级网络设置", palette))
+                    .child(ui_section_label(
+                        crate::i18n::tr("高级网络设置", "Advanced Network"),
+                        palette,
+                    ))
                     .child(advanced_card),
             )
     }

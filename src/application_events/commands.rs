@@ -28,7 +28,7 @@ macro_rules! command_names {
             Settings => [SettingsSnapshot, SettingsDeviceJoinCode, SettingsEnrolNewMacbook, SettingsCheckJoinCode,
                 SettingsSetDeviceMode, SettingsSetTransferPreferences, SettingsSetWifiDirectMode,
                 SettingsSetNetworkAdvanced, SettingsSetBool, SettingsSetHistoryTtl,
-                SettingsSetDeviceName, SettingsSetMishareSaveDir],
+                SettingsSetDeviceName, SettingsSetMishareSaveDir, SettingsSetLanguage],
             Updater => [UpdaterSnapshot, UpdaterSetChannel, UpdaterSetAutoCheck, UpdaterSetAutoDownload,
                 UpdaterIgnoreBuild, UpdaterCheckNow, UpdaterStartDownload, UpdaterCancelDownload,
                 UpdaterApplyReady],

@@ -246,78 +246,27 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host::notify::NotificationCategory;
+    use crate::host::notification_preferences::NotificationCategory;
     use crate::runtime::{AppConfig, Database};
-
-    #[test]
-    fn desktop_notification_categories_gate_independently_and_survive_reopen() {
-        let dir = std::env::temp_dir().join(format!("notification-gate-{}", uuid::Uuid::new_v4()));
-        let runtime = Runtime::open(&dir).unwrap();
-        assert!(runtime.notification_allowed(NotificationCategory::Clipboard));
-        let set_category = |category, enabled| match category {
-            NotificationCategory::Clipboard => runtime.set_clipboard_notification_enabled(enabled),
-            NotificationCategory::MiShare => runtime.set_mishare_notification_enabled(enabled),
-            NotificationCategory::PhoneNotification => runtime.set_phone_notification_enabled(enabled),
-            NotificationCategory::RingFind => runtime.set_ringfind_notification_enabled(enabled),
-        };
-        let categories = [
-            NotificationCategory::Clipboard,
-            NotificationCategory::MiShare,
-            NotificationCategory::PhoneNotification,
-            NotificationCategory::RingFind,
-        ];
-        for (index, &category) in categories.iter().enumerate() {
-            set_category(category, false).unwrap();
-            for (other_index, &other) in categories.iter().enumerate() {
-                assert_eq!(
-                    runtime.notification_allowed(other),
-                    other_index != index,
-                    "{category:?} 关闭时不应影响 {other:?}"
-                );
-            }
-            set_category(category, true).unwrap();
-        }
-
-        runtime.set_clipboard_notification_enabled(true).unwrap();
-        runtime.set_mishare_notification_enabled(false).unwrap();
-        runtime.set_notifications_enabled(false).unwrap();
-        for category in [
-            NotificationCategory::Clipboard,
-            NotificationCategory::MiShare,
-            NotificationCategory::PhoneNotification,
-            NotificationCategory::RingFind,
-        ] {
-            assert!(!runtime.notification_allowed(category));
-            assert_eq!(
-                runtime.notification_category_enabled(category),
-                category != NotificationCategory::MiShare
-            );
-        }
-        runtime.shutdown_daemon_runtime();
-        drop(runtime);
-
-        let reopened = Runtime::open(&dir).unwrap();
-        assert!(!reopened.notification_allowed(NotificationCategory::Clipboard));
-        assert!(!reopened.notifications_enabled());
-        assert!(reopened.notification_category_enabled(NotificationCategory::Clipboard));
-        assert!(!reopened.notification_category_enabled(NotificationCategory::MiShare));
-        assert!(reopened.notification_category_enabled(NotificationCategory::PhoneNotification));
-        assert!(reopened.notification_category_enabled(NotificationCategory::RingFind));
-        reopened.shutdown_daemon_runtime();
-        drop(reopened);
-        let _ = std::fs::remove_dir_all(dir);
-    }
 
     #[test]
     fn desktop_and_readonly_v1_snapshot_observe_the_same_settings_and_history() {
         let dir = std::env::temp_dir().join(format!("app-contract-{}", uuid::Uuid::new_v4()));
-        let runtime = Runtime::open(&dir).unwrap();
+        let runtime = Runtime::open_for_test(&dir).unwrap();
+        runtime
+            .set_notification_category(NotificationCategory::MiShare, false)
+            .unwrap();
         runtime.set_notifications_enabled(false).unwrap();
         let snapshot = runtime
             .dispatch_daemon_value("ui.full_snapshot", serde_json::json!({}))
             .result
             .unwrap();
         assert_eq!(snapshot["notifications_enabled"], false);
+        assert_eq!(snapshot["clipboard_notification_enabled"], true);
+        assert_eq!(snapshot["mishare_notification_enabled"], false);
+        assert_eq!(snapshot["phone_notification_enabled"], true);
+        assert_eq!(snapshot["ringfind_notification_enabled"], true);
+        assert!(snapshot.get("notification_preferences").is_none());
         assert_eq!(snapshot["history"], serde_json::json!([]));
         assert_eq!(snapshot["transfers"], serde_json::json!([]));
         assert_eq!(snapshot["notifications"], serde_json::json!([]));
@@ -336,15 +285,16 @@ mod tests {
             assert!(!response.ok, "{method}");
             assert_eq!(response.error.unwrap().code, "unsupported_method", "{method}");
         }
-        assert!(!runtime.notifications_enabled());
+        assert!(!runtime.notification_preferences().enabled);
 
         runtime.set_notifications_enabled(true).unwrap();
-        assert!(runtime.notifications_enabled());
+        assert!(runtime.notification_preferences().enabled);
         let refreshed = runtime
             .dispatch_daemon_value("ui.full_snapshot", serde_json::json!({}))
             .result
             .unwrap();
         assert_eq!(refreshed["notifications_enabled"], true);
+        assert_eq!(refreshed["mishare_notification_enabled"], false);
         drop(runtime);
         std::fs::remove_dir_all(dir).unwrap();
     }

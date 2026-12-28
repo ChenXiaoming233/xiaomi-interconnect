@@ -4,6 +4,7 @@
 //! Windows 手机通知使用原生 WinRT Toast（`win_toast`），其余路径沿用 `notify-rust`。
 //! 无图形会话或系统通知服务不可用时不影响同步，投递失败仅记录诊断。
 
+use super::notification_preferences::{NotificationCategory, NotificationPreferences};
 use std::process::Command;
 
 mod phone;
@@ -30,91 +31,60 @@ fn show_notification(
 
 /// 为来自小米设备的文本剪贴板条目发送桌面通知；会截断过长或多行内容以保持简洁，投递失败静默忽略。
 pub fn text_received(text: &str, source_device: Option<&str>) {
-    let preview = summarize_text(text, 60);
-    if preview.is_empty() {
+    if text.trim().is_empty() {
         return;
     }
-    notify_desktop(
-        NotificationCategory::Clipboard,
-        crate::i18n::host::notify_clipboard_received(),
-        &preview,
-        source_device,
-    );
+    deliver(NotificationCategory::Clipboard, || {
+        notify_desktop(
+            crate::i18n::host::notify_clipboard_received(),
+            &summarize_text(text, 60),
+            source_device,
+        );
+    });
 }
 
 /// 为来自小米设备的媒体或文件剪贴板条目发送桌面通知，投递失败静默忽略。
 pub fn media_received(media_kind: &str, file_name: &str, source_device: Option<&str>) {
-    notify_desktop(
-        NotificationCategory::Clipboard,
-        &crate::i18n::host::notify_media_received(media_kind),
-        file_name,
-        source_device,
-    );
+    deliver(NotificationCategory::Clipboard, || {
+        notify_desktop(
+            &crate::i18n::host::notify_media_received(media_kind),
+            file_name,
+            source_device,
+        );
+    });
 }
 
 /// 当开始从小米设备接收媒体或文件剪贴板条目时发送桌面通知，投递失败静默忽略。
 pub fn media_receiving(media_kind: &str, file_name: &str, source_device: Option<&str>) {
-    notify_desktop(
-        NotificationCategory::Clipboard,
-        &crate::i18n::host::notify_media_receiving(media_kind),
-        file_name,
-        source_device,
-    );
+    deliver(NotificationCategory::Clipboard, || {
+        notify_desktop(
+            &crate::i18n::host::notify_media_receiving(media_kind),
+            file_name,
+            source_device,
+        );
+    });
 }
 
 /// 当小米互传（MiShare）开始接收文件时发送桌面通知。
 pub fn mishare_receiving(file_name: &str, size_str: &str, source_device: Option<&str>) {
-    notify_desktop(
-        NotificationCategory::MiShare,
-        crate::i18n::host::notify_mishare_receiving(),
-        &format!("{file_name} ({size_str})"),
-        source_device,
-    );
-}
-
-/// 桌面通知业务类别，与「系统桌面通知」总开关下的四个分项开关一一对应。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum NotificationCategory {
-    Clipboard,
-    MiShare,
-    PhoneNotification,
-    RingFind,
+    deliver(NotificationCategory::MiShare, || {
+        notify_desktop(
+            crate::i18n::host::notify_mishare_receiving(),
+            &format!("{file_name} ({size_str})"),
+            source_device,
+        );
+    });
 }
 
 static NOTIFICATION_POLICY: std::sync::OnceLock<
-    Box<dyn Fn(NotificationCategory) -> bool + Send + Sync>,
+    Box<dyn Fn() -> NotificationPreferences + Send + Sync>,
 > = std::sync::OnceLock::new();
-
-#[cfg(test)]
-thread_local! {
-    static TEST_NOTIFICATION_POLICY: std::cell::RefCell<
-        Option<Box<dyn Fn(NotificationCategory) -> bool>>,
-    > = const { std::cell::RefCell::new(None) };
-    static TEST_NOTIFICATION_DELIVERIES: std::cell::RefCell<
-        Option<Vec<(NotificationCategory, String)>>,
-    > = const { std::cell::RefCell::new(None) };
-}
-
-/// 测试捕获开启时记录投递并返回 true，避免单测弹出真实系统通知或启动动作等待线程。
-#[cfg(test)]
-fn capture_test_delivery(category: NotificationCategory, summary: &str) -> bool {
-    TEST_NOTIFICATION_DELIVERIES.with(|deliveries| {
-        let mut deliveries = deliveries.borrow_mut();
-        if let Some(deliveries) = deliveries.as_mut() {
-            deliveries.push((category, summary.to_owned()));
-            true
-        } else {
-            false
-        }
-    })
-}
-
 static ACTIVATE_UI_HANDLER: std::sync::OnceLock<std::sync::Arc<dyn Fn() + Send + Sync>> =
     std::sync::OnceLock::new();
 
 /// 应用启动时注入桌面通知策略，宿主模块不读取应用运行时。
 pub(crate) fn install_notification_policy(
-    policy: Box<dyn Fn(NotificationCategory) -> bool + Send + Sync>,
+    policy: Box<dyn Fn() -> NotificationPreferences + Send + Sync>,
 ) {
     let _ = NOTIFICATION_POLICY.set(policy);
 }
@@ -228,26 +198,41 @@ pub(super) fn trigger_activate_ui() -> bool {
     }
 }
 
-/// 所有桌面通知共用宿主注入的开关策略。
-pub(crate) fn desktop_notifications_allowed(category: NotificationCategory) -> bool {
+fn current_preferences() -> NotificationPreferences {
     #[cfg(test)]
-    if let Some(allowed) =
-        TEST_NOTIFICATION_POLICY.with(|policy| policy.borrow().as_ref().map(|policy| policy(category)))
-    {
-        return allowed;
+    if let Some(preferences) = tests::preferences() {
+        return preferences;
     }
-    NOTIFICATION_POLICY.get().is_none_or(|policy| policy(category))
+    NOTIFICATION_POLICY
+        .get()
+        .map(|read| read())
+        .unwrap_or(NotificationPreferences::DISABLED)
+}
+
+/// 先判定偏好再准备预览、图标和动作线程。测试捕获替代桌面会话及原生后端，仍走真实的分类判定。
+fn deliver(category: NotificationCategory, show: impl FnOnce()) {
+    if !current_preferences().allows(category) {
+        return;
+    }
+    #[cfg(test)]
+    if tests::capture(category) {
+        return;
+    }
+    if super::desktop_session::has_desktop() {
+        show();
+    }
 }
 
 /// 当小米互传（MiShare）接收文件完成时发送桌面通知（附带打开文件动作）。
 pub fn mishare_received(file_name: &str, source_device: Option<&str>, dl_path: std::path::PathBuf) {
-    notify_mishare_desktop_with_open(
-        NotificationCategory::MiShare,
-        crate::i18n::host::notify_mishare_received_title(),
-        &crate::i18n::host::notify_mishare_received_body(file_name),
-        source_device,
-        Some(dl_path),
-    );
+    deliver(NotificationCategory::MiShare, || {
+        notify_mishare_desktop_with_open(
+            crate::i18n::host::notify_mishare_received_title(),
+            &crate::i18n::host::notify_mishare_received_body(file_name),
+            source_device,
+            Some(dl_path),
+        );
+    });
 }
 
 /// 当小米互传（MiShare）开始发送文件时发送桌面通知。
@@ -257,13 +242,14 @@ pub fn mishare_sending(
     target_device: Option<&str>,
     file_path: Option<&std::path::Path>,
 ) {
-    notify_mishare_send_popup(
-        NotificationCategory::MiShare,
-        crate::i18n::host::notify_mishare_sending_title(),
-        &format!("{file_name} ({size_str})"),
-        target_device,
-        file_path,
-    );
+    deliver(NotificationCategory::MiShare, || {
+        notify_mishare_send_popup(
+            crate::i18n::host::notify_mishare_sending_title(),
+            &format!("{file_name} ({size_str})"),
+            target_device,
+            file_path,
+        );
+    });
 }
 
 /// 当小米互传（MiShare）发送文件完成时发送桌面通知。
@@ -272,27 +258,30 @@ pub fn mishare_sent(
     target_device: Option<&str>,
     file_path: Option<&std::path::Path>,
 ) {
-    notify_mishare_send_popup(
-        NotificationCategory::MiShare,
-        crate::i18n::host::notify_mishare_sent_title(),
-        &crate::i18n::host::notify_mishare_sent_body(file_name),
-        target_device,
-        file_path,
-    );
+    deliver(NotificationCategory::MiShare, || {
+        notify_mishare_send_popup(
+            crate::i18n::host::notify_mishare_sent_title(),
+            &crate::i18n::host::notify_mishare_sent_body(file_name),
+            target_device,
+            file_path,
+        );
+    });
 }
+
 /// 当远端设备发起查找响铃（RingFind）触发本机响铃时发送桌面提示通知。
 pub fn ringfind_alert(device_name: &str) {
-    let caller = if device_name.trim().is_empty() {
-        crate::i18n::host::notify_ringfind_default_caller()
-    } else {
-        device_name.trim()
-    };
-    notify_desktop(
-        NotificationCategory::RingFind,
-        crate::i18n::host::notify_ringfind_title(),
-        crate::i18n::host::notify_ringfind_body(),
-        Some(caller),
-    );
+    deliver(NotificationCategory::RingFind, || {
+        let caller = if device_name.trim().is_empty() {
+            crate::i18n::host::notify_ringfind_default_caller()
+        } else {
+            device_name.trim()
+        };
+        notify_desktop(
+            crate::i18n::host::notify_ringfind_title(),
+            crate::i18n::host::notify_ringfind_body(),
+            Some(caller),
+        );
+    });
 }
 
 fn resolve_ui_executable() -> Option<std::path::PathBuf> {
@@ -323,19 +312,11 @@ fn resolve_ui_executable() -> Option<std::path::PathBuf> {
 }
 
 fn notify_mishare_send_popup(
-    category: NotificationCategory,
     summary: &str,
     content: &str,
     target_device: Option<&str>,
     file_path: Option<&std::path::Path>,
 ) {
-    if !session_has_desktop() || !desktop_notifications_allowed(category) {
-        return;
-    }
-    #[cfg(test)]
-    if capture_test_delivery(category, summary) {
-        return;
-    }
     let body = match target_device {
         Some(device) if !device.is_empty() => format!("{device} · {content}"),
         _ => content.to_string(),
@@ -390,19 +371,11 @@ fn notify_mishare_send_popup(
 }
 
 fn notify_mishare_desktop_with_open(
-    category: NotificationCategory,
     summary: &str,
     content: &str,
     source_device: Option<&str>,
     open_path: Option<std::path::PathBuf>,
 ) {
-    if !session_has_desktop() || !desktop_notifications_allowed(category) {
-        return;
-    }
-    #[cfg(test)]
-    if capture_test_delivery(category, summary) {
-        return;
-    }
     let body = match source_device {
         Some(device) if !device.is_empty() => format!("{device} · {content}"),
         _ => content.to_string(),
@@ -452,23 +425,7 @@ fn notify_mishare_desktop_with_open(
     }
 }
 
-fn notify_desktop(
-    category: NotificationCategory,
-    summary: &str,
-    content: &str,
-    source_device: Option<&str>,
-) {
-    if !session_has_desktop() {
-        return;
-    }
-    if !desktop_notifications_allowed(category) {
-        tracing::info!(?category, "Desktop notification skipped by category policy");
-        return;
-    }
-    #[cfg(test)]
-    if capture_test_delivery(category, summary) {
-        return;
-    }
+fn notify_desktop(summary: &str, content: &str, source_device: Option<&str>) {
     show_desktop_notification(&desktop_notification(summary, content, source_device));
 }
 
@@ -513,10 +470,6 @@ fn show_desktop_notification(notification: &notify_rust::Notification) {
 }
 
 fn show_phone_desktop_notification(notification: &notify_rust::Notification) {
-    #[cfg(test)]
-    if capture_test_delivery(NotificationCategory::PhoneNotification, &notification.summary) {
-        return;
-    }
     #[cfg(target_os = "windows")]
     {
         match win_toast::show_phone_notification(notification) {
@@ -544,111 +497,5 @@ pub(crate) fn summarize_text(text: &str, max_chars: usize) -> String {
     }
 }
 
-use crate::host::desktop_session::has_desktop as session_has_desktop;
-
 #[cfg(test)]
-mod tests {
-    use super::NotificationCategory;
-
-    struct CaptureGuard;
-
-    impl Drop for CaptureGuard {
-        fn drop(&mut self) {
-            super::TEST_NOTIFICATION_POLICY.with(|policy| *policy.borrow_mut() = None);
-            super::TEST_NOTIFICATION_DELIVERIES.with(|deliveries| *deliveries.borrow_mut() = None);
-        }
-    }
-
-    fn start_capture(allowed: [bool; 4]) -> CaptureGuard {
-        super::TEST_NOTIFICATION_POLICY.with(|policy| {
-            *policy.borrow_mut() = Some(Box::new(move |category| match category {
-                NotificationCategory::Clipboard => allowed[0],
-                NotificationCategory::MiShare => allowed[1],
-                NotificationCategory::PhoneNotification => allowed[2],
-                NotificationCategory::RingFind => allowed[3],
-            }));
-        });
-        super::TEST_NOTIFICATION_DELIVERIES.with(|deliveries| {
-            *deliveries.borrow_mut() = Some(Vec::new());
-        });
-        CaptureGuard
-    }
-
-    fn drain_deliveries() -> Vec<NotificationCategory> {
-        super::TEST_NOTIFICATION_DELIVERIES.with(|deliveries| {
-            deliveries
-                .borrow_mut()
-                .as_mut()
-                .map(|items| std::mem::take(items).into_iter().map(|(category, _)| category).collect())
-                .unwrap_or_default()
-        })
-    }
-
-    fn emit_all_categories() {
-        super::text_received("hello", None);
-        super::media_received("image", "a.png", None);
-        super::media_receiving("image", "a.png", None);
-        super::mishare_receiving("a.bin", "1 KB", None);
-        super::mishare_received("a.bin", None, std::path::PathBuf::from("a.bin"));
-        super::mishare_sending("a.bin", "1 KB", None, Some(std::path::Path::new("a.bin")));
-        super::mishare_sent("a.bin", None, None);
-        super::phone_notification_received("org.example.chat", "Title", "Body", "", None);
-        super::ringfind_alert("Example");
-    }
-
-    #[test]
-    fn notification_entry_points_route_to_expected_categories_and_policy() {
-        use NotificationCategory::{Clipboard, MiShare, PhoneNotification, RingFind};
-
-        let _guard = start_capture([true, true, true, true]);
-        emit_all_categories();
-        assert_eq!(
-            drain_deliveries(),
-            vec![
-                Clipboard,
-                Clipboard,
-                Clipboard,
-                MiShare,
-                MiShare,
-                MiShare,
-                MiShare,
-                PhoneNotification,
-                RingFind,
-            ]
-        );
-
-        for (blocked, expected) in [
-            ([false, true, true, true], vec![MiShare, MiShare, MiShare, MiShare, PhoneNotification, RingFind]),
-            ([true, false, true, true], vec![Clipboard, Clipboard, Clipboard, PhoneNotification, RingFind]),
-            ([true, true, false, true], vec![Clipboard, Clipboard, Clipboard, MiShare, MiShare, MiShare, MiShare, RingFind]),
-            ([true, true, true, false], vec![Clipboard, Clipboard, Clipboard, MiShare, MiShare, MiShare, MiShare, PhoneNotification]),
-        ] {
-            super::TEST_NOTIFICATION_POLICY.with(|policy| {
-                let allowed = blocked;
-                *policy.borrow_mut() = Some(Box::new(move |category| match category {
-                    NotificationCategory::Clipboard => allowed[0],
-                    NotificationCategory::MiShare => allowed[1],
-                    NotificationCategory::PhoneNotification => allowed[2],
-                    NotificationCategory::RingFind => allowed[3],
-                }));
-            });
-            emit_all_categories();
-            assert_eq!(drain_deliveries(), expected);
-        }
-    }
-
-    #[test]
-    fn notification_categories_are_distinct_business_buckets() {
-        let categories = [
-            NotificationCategory::Clipboard,
-            NotificationCategory::MiShare,
-            NotificationCategory::PhoneNotification,
-            NotificationCategory::RingFind,
-        ];
-        for (index, category) in categories.iter().enumerate() {
-            for other in categories.iter().skip(index + 1) {
-                assert_ne!(category, other);
-            }
-        }
-    }
-}
+mod tests;

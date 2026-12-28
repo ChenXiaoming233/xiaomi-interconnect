@@ -48,17 +48,8 @@ pub(super) async fn handle(client: AppClient, req: SettingsRpc) -> AppResult<Rpc
             let settings = client.settings();
             match key {
                 BoolSettingKey::Notifications => settings.set_notifications(value).await?,
-                BoolSettingKey::ClipboardNotification => {
-                    settings.set_clipboard_notification(value).await?
-                }
-                BoolSettingKey::MishareNotification => {
-                    settings.set_mishare_notification(value).await?
-                }
-                BoolSettingKey::PhoneNotification => {
-                    settings.set_phone_notification(value).await?
-                }
-                BoolSettingKey::RingfindNotification => {
-                    settings.set_ringfind_notification(value).await?
+                BoolSettingKey::NotificationCategory(category) => {
+                    settings.set_notification_category(category, value).await?
                 }
                 BoolSettingKey::TrayFlash => settings.set_tray_flash(value).await?,
                 BoolSettingKey::CrossDeviceFlow => {

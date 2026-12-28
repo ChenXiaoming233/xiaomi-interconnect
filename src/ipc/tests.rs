@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use crate::application_api::{
     AppClient, AppError, AppResult, CloudSnapshot, HistoryFilter, HistoryQuery, HistoryRead,
-    MirrorNavigation, QrCodeChallenge, QrImageFormat, QrLoginTestDriver, QrTestCredential,
-    QrTestWaitDecision, QrWaitOutcome, SessionId, Update,
+    MirrorNavigation, NotificationCategory, QrCodeChallenge, QrImageFormat, QrLoginTestDriver,
+    QrTestCredential, QrTestWaitDecision, QrWaitOutcome, SessionId, SettingsState, Update,
 };
 use crate::application_events::Domain;
 use crate::host::storage::ClipboardRecord;
@@ -170,16 +170,47 @@ async fn full_13_domains_roundtrip_over_real_local_ipc() {
     client.settings().set_history_ttl(86400).await.unwrap();
     let settings = client.settings().snapshot();
     assert_eq!(settings.device_name, "ipc-fixture-desktop");
-    assert!(!settings.notifications_enabled);
+    assert!(!settings.notification_preferences.enabled);
     assert_eq!(settings.history_ttl_seconds, 86400);
     assert_eq!(harness.ipc.history_ttl_seconds(), 86400);
-    client.settings().set_clipboard_notification(false).await.unwrap();
-    client.settings().set_ringfind_notification(false).await.unwrap();
-    let settings = client.settings().snapshot();
-    assert!(!settings.clipboard_notification_enabled);
-    assert!(!settings.ringfind_notification_enabled);
-    assert!(settings.mishare_notification_enabled);
-    assert!(settings.phone_notification_enabled);
+
+    // 旧版守护进程只提供总开关。新增分类沿用默认值，不能重新打开已关闭的总开关。
+    let mut legacy = serde_json::to_value(&settings).unwrap();
+    assert_eq!(legacy["notifications_enabled"], false);
+    assert!(legacy.get("notification_preferences").is_none());
+    for key in [
+        "clipboard_notification_enabled",
+        "mishare_notification_enabled",
+        "phone_notification_enabled",
+        "ringfind_notification_enabled",
+    ] {
+        assert_eq!(
+            legacy.as_object_mut().unwrap().remove(key),
+            Some(true.into())
+        );
+    }
+    assert_eq!(
+        serde_json::from_value::<SettingsState>(legacy).unwrap(),
+        settings
+    );
+
+    for category in NotificationCategory::ALL {
+        client
+            .settings()
+            .set_notification_category(category, false)
+            .await
+            .unwrap();
+        let preferences = client.settings().snapshot().notification_preferences;
+        assert!(!preferences.enabled);
+        for other in NotificationCategory::ALL {
+            assert_eq!(preferences.is_enabled(other), other != category);
+        }
+        client
+            .settings()
+            .set_notification_category(category, true)
+            .await
+            .unwrap();
+    }
     assert_eq!(
         client.settings().set_device_name("   ".into()).await,
         Err(AppError::InvalidInput)

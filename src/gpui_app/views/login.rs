@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{prelude::*, Context, Entity};
+use gpui::{prelude::*, Context, Entity, FocusHandle, Focusable, Window};
 
 use crate::application_api::{
     AppError, LoginAction, LoginOutcome, LoginSession, QrCodeChallenge, QrImageFormat,
@@ -22,7 +22,7 @@ mod qr;
 
 /// 登录方式切换枚举，默认优先使用手机扫码登录。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum LoginMode {
+pub(super) enum LoginMode {
     #[default]
     Qr,
     Password,
@@ -86,6 +86,11 @@ pub(crate) struct LoginView {
     account_input: Entity<TextInput>,
     password_input: Entity<TextInput>,
     code_input: Entity<TextInput>,
+    root_focus: FocusHandle,
+    qr_refresh_focus: FocusHandle,
+    remember_focus: FocusHandle,
+    submit_focus: FocusHandle,
+    mode_switch_focus: FocusHandle,
 }
 impl_page_services!(LoginView);
 
@@ -143,6 +148,11 @@ impl LoginView {
             account_input,
             password_input,
             code_input,
+            root_focus: cx.focus_handle(),
+            qr_refresh_focus: cx.focus_handle(),
+            remember_focus: cx.focus_handle(),
+            submit_focus: cx.focus_handle(),
+            mode_switch_focus: cx.focus_handle(),
         }
     }
 
@@ -339,6 +349,50 @@ impl LoginView {
             });
         })
         .detach();
+    }
+
+    /// 底部模式切换或验证码页返回统一入口；切入密码模式时主动聚焦账号输入框。
+    pub(super) fn activate_footer_switch(
+        &mut self,
+        target: Option<LoginMode>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy_message(cx).is_some() {
+            return;
+        }
+        if let Some(mode) = target {
+            self.switch_login_mode(mode, cx);
+            if mode == LoginMode::Password {
+                let focus = self.account_input.read(cx).focus_handle(cx);
+                window.focus(&focus, cx);
+            }
+        } else {
+            self.login_attempt_epoch = self.login_attempt_epoch.wrapping_add(1);
+            self.login_stage = LoginStage::Credentials;
+            self.login_error = None;
+            let focus = self.account_input.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// 单源切换「记住密码」勾选状态，取消勾选时同步清理系统密钥环凭据。
+    pub(super) fn toggle_remember_password(&mut self, cx: &mut Context<Self>) {
+        self.remember_password = !self.remember_password;
+        if !self.remember_password {
+            self.saved_credentials = SavedCredentialsState::Unloaded;
+            let acc = self.account_input.read(cx).text();
+            let client = self.client.clone();
+            cx.background_executor()
+                .spawn(async move {
+                    if let Err(error) = client.account().forget_saved_password(acc).await {
+                        tracing::warn!(%error, "无法清理系统密钥环中的已记忆密码");
+                    }
+                })
+                .detach();
+        }
+        cx.notify();
     }
 
     fn switch_login_mode(&mut self, mode: LoginMode, cx: &mut Context<Self>) {
@@ -711,10 +765,9 @@ mod tests {
         ) -> Pin<Box<dyn Future<Output = AppResult<QrTestWaitDecision>> + Send + 'static>> {
             let cancel_count = self.cancel_count.clone();
             Box::pin(async move {
-                if *cancel_rx.borrow() || cancel_rx.changed().await.is_ok() {
-                    if *cancel_rx.borrow() {
-                        cancel_count.fetch_add(1, Ordering::SeqCst);
-                    }
+                if (*cancel_rx.borrow() || cancel_rx.changed().await.is_ok()) && *cancel_rx.borrow()
+                {
+                    cancel_count.fetch_add(1, Ordering::SeqCst);
                 }
                 Ok(QrTestWaitDecision::Cancelled)
             })

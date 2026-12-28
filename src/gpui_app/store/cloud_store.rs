@@ -511,9 +511,8 @@ mod tests {
         let (_page, cx) = cx.add_window_view(|_, cx| {
             let services =
                 ViewServices::with_snapshot(backend.client.clone(), AppSnapshot::default(), cx);
-            services.cloud.update(cx, |store, cx| {
+            services.cloud.update(cx, |store, _| {
                 store.error = CloudSyncNotice::from_snapshot(&encrypted_snapshot());
-                store.show_code_input(cx);
             });
             CloudNotesView::new(services, cx)
         });
@@ -521,21 +520,21 @@ mod tests {
         cx.run_until_parked();
         let list = cx.debug_bounds("editor-list").unwrap();
         let text = cx.debug_bounds("cloud-sync-message").unwrap();
+        let open = cx.debug_bounds("cloud-auth-open").unwrap();
         let close = cx.debug_bounds("cloud-sync-dismiss").unwrap();
         assert!(text.size.height > close.size.height);
         assert!(text.left() >= list.left() && text.right() <= list.right());
-        assert!(text.bottom() <= close.top() && close.bottom() <= list.bottom());
+        assert!(text.bottom() <= open.top() && close.bottom() <= list.bottom());
+        assert!(open.left() >= list.left() && open.right() < close.left());
+        assert!(close.right() <= list.right());
         assert!(cx.debug_bounds("cloud-sync-retry").is_none());
-        let send = cx.debug_bounds("cloud-auth-send").unwrap();
-        let verify = cx.debug_bounds("cloud-auth-verify").unwrap();
-        for button in [send, verify] {
-            assert!(button.left() >= list.left() && button.right() <= list.right());
-            assert!(button.top() >= text.bottom() && button.bottom() <= close.top());
-        }
+        // 验证码输入框与重发/校验按钮收口到独立弹窗，不再内联塞进 206px 左栏。
+        assert!(cx.debug_bounds("cloud-auth-send").is_none());
+        assert!(cx.debug_bounds("cloud-auth-verify").is_none());
         cx.simulate_click(close.center(), Default::default());
         cx.run_until_parked();
         assert!(cx.debug_bounds("cloud-sync-message").is_none());
-        assert!(cx.debug_bounds("cloud-auth-verify").is_none());
+        assert!(cx.debug_bounds("cloud-auth-open").is_none());
     }
 
     #[test]

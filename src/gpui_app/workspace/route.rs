@@ -77,6 +77,8 @@ pub(super) enum EscapeLayer {
     Login,
     Update,
     Control,
+    CloudAuth,
+    CloudPeer,
     DeviceInfo,
     Page,
 }
@@ -87,6 +89,8 @@ pub(super) struct WorkspaceRoute {
     pub(super) detail: Option<InlineSubpage>,
     /// 仅在设备详情存续期间有效，设置或登录覆盖时保留。
     pub(super) device_info_open: bool,
+    /// 仅在 MacBook 身份的设备详情存续期间有效，设置或登录覆盖时保留。
+    pub(super) cloud_peer_open: bool,
     pub(super) control_open: bool,
     pub(super) update_open: bool,
     pub(super) login_open: bool,
@@ -98,6 +102,7 @@ impl Default for WorkspaceRoute {
             nav: SidebarNavItem::FindDevice,
             detail: None,
             device_info_open: false,
+            cloud_peer_open: false,
             control_open: false,
             update_open: false,
             login_open: false,
@@ -122,6 +127,8 @@ impl WorkspaceRoute {
             EscapeLayer::Update
         } else if self.control_open {
             EscapeLayer::Control
+        } else if self.cloud_peer_open {
+            EscapeLayer::CloudPeer
         } else if self.device_info_open {
             EscapeLayer::DeviceInfo
         } else {

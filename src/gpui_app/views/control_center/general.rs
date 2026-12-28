@@ -10,7 +10,7 @@ use super::{layout::card, ControlCenterModal};
 use crate::application_api::{retention_label, LanguagePreference, RETENTION_SECONDS};
 use crate::gpui_app::components::{
     render_compact_popover_menu_row, ui_popover_surface, ui_section_label, ui_segmented_control,
-    ui_switch_row, SegmentedOption, SegmentedSize,
+    ui_switch_control_row, ui_switch_row, SegmentedOption, SegmentedSize,
 };
 use crate::gpui_app::theme::{self, ThemeMode, ThemePalette};
 
@@ -24,7 +24,7 @@ impl ControlCenterModal {
             .w_full()
             .flex()
             .flex_col()
-            .gap_2p5()
+            .gap_2()
             .child(
                 card(palette)
                     .child(self.language_row(palette, cx))
@@ -120,32 +120,47 @@ impl ControlCenterModal {
                     ))
                     .child(
                         card(palette)
-                            .child(ui_switch_row(
-                                "ctrl-persist-switch",
-                                crate::i18n::tr("保存剪贴板历史", "Save Clipboard History"),
-                                None,
-                                self.snapshot(cx).history_persistence_enabled,
-                                false,
-                                palette,
-                                cx.listener(|this, _, _, cx| {
-                                    let next = !this.snapshot(cx).history_persistence_enabled;
-                                    if !next {
-                                        this.ttl_dropdown_open = false;
-                                    }
-                                    this.update_setting(
-                                        |snapshot| snapshot.history_persistence_enabled = next,
-                                        move |client| async move {
-                                            client.settings().set_history_persistence(next).await
-                                        },
-                                        None,
-                                        crate::i18n::tr(
-                                            "保存历史记录开关失败",
-                                            "Failed to save history setting",
-                                        ),
-                                        cx,
-                                    );
-                                }),
-                            ))
+                            .child(
+                                ui_switch_control_row(
+                                    "ctrl-persist-switch",
+                                    crate::i18n::tr("保存剪贴板历史", "Save Clipboard History"),
+                                    Some(crate::i18n::tr(
+                                        "关闭后将清空本机保存的全部记录与收藏",
+                                        "Turning off deletes all saved history and favorites on this device",
+                                    )),
+                                    self.snapshot(cx).history_persistence_enabled,
+                                    true,
+                                    false,
+                                    palette,
+                                    cx.listener(|this, _, window, cx| {
+                                        if this.snapshot(cx).history_persistence_enabled {
+                                            this.ttl_dropdown_open = false;
+                                            this.wifi_self_test.open = false;
+                                            this.join_code.hide();
+                                            this.disable_history_confirm_open = true;
+                                            window.focus(&this.disable_history_cancel_focus, cx);
+                                            cx.notify();
+                                            return;
+                                        }
+                                        this.update_setting(
+                                            |snapshot| snapshot.history_persistence_enabled = true,
+                                            move |client| async move {
+                                                client
+                                                    .settings()
+                                                    .set_history_persistence(true)
+                                                    .await
+                                            },
+                                            None,
+                                            crate::i18n::tr(
+                                                "保存历史记录开关失败",
+                                                "Failed to save history setting",
+                                            ),
+                                            cx,
+                                        );
+                                    }),
+                                )
+                                .debug_selector(|| "ctrl-persist-row".into()),
+                            )
                             .child(self.render_ttl_dropdown_row(palette, cx)),
                     ),
             )
@@ -181,7 +196,7 @@ impl ControlCenterModal {
             .collect();
         div()
             .w_full()
-            .h(px(48.))
+            .h(px(44.))
             .flex()
             .items_center()
             .justify_between()
@@ -220,7 +235,7 @@ impl ControlCenterModal {
             .collect();
         div()
             .w_full()
-            .h(px(48.))
+            .h(px(44.))
             .flex()
             .items_center()
             .justify_between()
@@ -251,7 +266,7 @@ impl ControlCenterModal {
 
         div()
             .w_full()
-            .h(px(48.0))
+            .h(px(44.0))
             .when(!enabled, |el| el.opacity(0.45))
             .flex()
             .items_center()

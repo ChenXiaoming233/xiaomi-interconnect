@@ -6,7 +6,6 @@ use crate::application_api::{
 };
 use crate::gpui_app::store::Confirmable;
 use crate::gpui_app::views::page::WorkspacePage;
-use crate::gpui_app::workspace::ControlTab;
 use crate::gpui_app::{
     components::{
         tokens::{FONT_BODY_LG, FONT_CAPTION},
@@ -302,7 +301,15 @@ impl ControlCenterModal {
     }
 
     pub(super) fn network_preferences(&self, palette: ThemePalette, cx: &Context<Self>) -> Div {
-        let state = self.snapshot(cx).device_profile;
+        let snapshot = self.snapshot(cx);
+        let state = snapshot.device_profile;
+        let p2p = &snapshot.p2p;
+        let show_self_test_status = !matches!(
+            p2p.self_test.phase,
+            crate::application_api::WifiSelfTestPhase::Idle
+        ) || self.is_wifi_self_test_running(&p2p.self_test);
+        let self_test_status =
+            show_self_test_status.then(|| self.wifi_self_test_grade_display(p2p, palette));
         let current_mode = state.wifi_direct_mode;
         let advanced = state.network_advanced;
         let show_macbook_lan_hint =
@@ -493,6 +500,11 @@ impl ControlCenterModal {
                 div()
                     .id("ctrl-open-wifi-diagnostics")
                     .debug_selector(|| "settings-open-wifi-diagnostics".into())
+                    .role(gpui::Role::Button)
+                    .aria_label(crate::i18n::tr(
+                        "无线网卡兼容性自检",
+                        "Wi-Fi Compatibility Self-Test",
+                    ))
                     .group("ctrl-wifi-diag-entry")
                     .w_full()
                     .h(px(44.0))
@@ -501,29 +513,48 @@ impl ControlCenterModal {
                     .justify_between()
                     .gap_2()
                     .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.select_tab(ControlTab::Diagnostics, cx);
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_wifi_self_test_modal(cx);
+                        window.focus(&this.wifi_self_test.focus_handle, cx);
                     }))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(FONT_BODY_LG))
+                            .text_color(palette.text_primary)
+                            .child(crate::i18n::tr(
+                                "无线网卡兼容性自检",
+                                "Wi-Fi Compatibility Self-Test",
+                            )),
+                    )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(FONT_BODY_LG))
-                            .text_color(palette.text_primary)
-                            .child(crate::i18n::tr(
-                                "无线网卡兼容性诊断",
-                                "Wi-Fi Compatibility Diagnostics",
-                            )),
-                    )
-                    .child(
-                        svg()
-                            .path("icons/chevron_right.svg")
-                            .size(px(16.0))
-                            .flex_shrink_0()
-                            .text_color(palette.text_muted)
-                            .group_hover("ctrl-wifi-diag-entry", move |s| {
-                                s.text_color(palette.text_primary)
-                            }),
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_1p5()
+                            .when_some(self_test_status, |row, (label, color, _)| {
+                                row.child(
+                                    div()
+                                        .max_w_full()
+                                        .truncate()
+                                        .text_size(px(FONT_CAPTION))
+                                        .text_color(color)
+                                        .child(label),
+                                )
+                            })
+                            .child(
+                                svg()
+                                    .path("icons/chevron_right.svg")
+                                    .size(px(16.0))
+                                    .flex_shrink_0()
+                                    .text_color(palette.text_muted)
+                                    .group_hover("ctrl-wifi-diag-entry", move |s| {
+                                        s.text_color(palette.text_primary)
+                                    }),
+                            ),
                     ),
             );
 

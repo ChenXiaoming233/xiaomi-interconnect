@@ -103,6 +103,10 @@ pub(crate) enum ServerEvent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum BoolSettingKey {
     Notifications,
+    ClipboardNotification,
+    MishareNotification,
+    PhoneNotification,
+    RingfindNotification,
     TrayFlash,
     CrossDeviceFlow,
     NotificationRelay,

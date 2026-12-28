@@ -84,6 +84,109 @@ impl ControlCenterModal {
                                     );
                                 }),
                             ))
+                            .when(self.snapshot(cx).notifications_enabled, |card| {
+                                card.child(ui_switch_row(
+                                    "ctrl-clipboard-notification-switch",
+                                    crate::i18n::tr("剪贴板", "Clipboard"),
+                                    None,
+                                    self.snapshot(cx).clipboard_notification_enabled,
+                                    false,
+                                    palette,
+                                    cx.listener(|this, _, _, cx| {
+                                        let next = !this.snapshot(cx).clipboard_notification_enabled;
+                                        this.update_setting(
+                                            |snapshot| snapshot.clipboard_notification_enabled = next,
+                                            move |client| async move {
+                                                client
+                                                    .settings()
+                                                    .set_clipboard_notification(next)
+                                                    .await
+                                            },
+                                            None,
+                                            crate::i18n::tr(
+                                                "保存剪贴板通知设置失败",
+                                                "Failed to save clipboard notification setting",
+                                            ),
+                                            cx,
+                                        );
+                                    }),
+                                ))
+                                .child(ui_switch_row(
+                                    "ctrl-mishare-notification-switch",
+                                    crate::i18n::tr("小米互传", "MiShare"),
+                                    None,
+                                    self.snapshot(cx).mishare_notification_enabled,
+                                    false,
+                                    palette,
+                                    cx.listener(|this, _, _, cx| {
+                                        let next = !this.snapshot(cx).mishare_notification_enabled;
+                                        this.update_setting(
+                                            |snapshot| snapshot.mishare_notification_enabled = next,
+                                            move |client| async move {
+                                                client.settings().set_mishare_notification(next).await
+                                            },
+                                            None,
+                                            crate::i18n::tr(
+                                                "保存小米互传通知设置失败",
+                                                "Failed to save MiShare notification setting",
+                                            ),
+                                            cx,
+                                        );
+                                    }),
+                                ))
+                                .child(ui_switch_row(
+                                    "ctrl-phone-notification-switch",
+                                    crate::i18n::tr("通知流转", "Notifications"),
+                                    None,
+                                    self.snapshot(cx).phone_notification_enabled,
+                                    false,
+                                    palette,
+                                    cx.listener(|this, _, _, cx| {
+                                        let next = !this.snapshot(cx).phone_notification_enabled;
+                                        this.update_setting(
+                                            |snapshot| snapshot.phone_notification_enabled = next,
+                                            move |client| async move {
+                                                client
+                                                    .settings()
+                                                    .set_phone_notification(next)
+                                                    .await
+                                            },
+                                            None,
+                                            crate::i18n::tr(
+                                                "保存通知流转提醒设置失败",
+                                                "Failed to save notification relay alert setting",
+                                            ),
+                                            cx,
+                                        );
+                                    }),
+                                ))
+                                .child(ui_switch_row(
+                                    "ctrl-ringfind-notification-switch",
+                                    crate::i18n::tr("设备查找", "Find Device"),
+                                    None,
+                                    self.snapshot(cx).ringfind_notification_enabled,
+                                    false,
+                                    palette,
+                                    cx.listener(|this, _, _, cx| {
+                                        let next = !this.snapshot(cx).ringfind_notification_enabled;
+                                        this.update_setting(
+                                            |snapshot| snapshot.ringfind_notification_enabled = next,
+                                            move |client| async move {
+                                                client
+                                                    .settings()
+                                                    .set_ringfind_notification(next)
+                                                    .await
+                                            },
+                                            None,
+                                            crate::i18n::tr(
+                                                "保存设备查找通知设置失败",
+                                                "Failed to save find device notification setting",
+                                            ),
+                                            cx,
+                                        );
+                                    }),
+                                ))
+                            })
                             .child(ui_switch_row(
                                 "ctrl-flash-switch",
                                 crate::i18n::tr("状态栏图标闪烁", "Flash Tray Icon"),

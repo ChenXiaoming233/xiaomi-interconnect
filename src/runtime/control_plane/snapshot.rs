@@ -60,6 +60,10 @@ pub(crate) struct UiFullSnapshot {
     pub spoof_as_pad: bool,
     pub device_profile: crate::host::device_profile::DeviceProfileState,
     pub notifications_enabled: bool,
+    pub clipboard_notification_enabled: bool,
+    pub mishare_notification_enabled: bool,
+    pub phone_notification_enabled: bool,
+    pub ringfind_notification_enabled: bool,
     pub tray_flash_enabled: bool,
     pub clipboard_sync_enabled: bool,
     pub mishare_save_dir: String,
@@ -130,6 +134,18 @@ impl Runtime {
             spoof_as_pad: self.spoof_as_pad(),
             device_profile: self.device_profile_state(),
             notifications_enabled: self.notifications_enabled(),
+            clipboard_notification_enabled: self.notification_category_enabled(
+                crate::host::notify::NotificationCategory::Clipboard,
+            ),
+            mishare_notification_enabled: self.notification_category_enabled(
+                crate::host::notify::NotificationCategory::MiShare,
+            ),
+            phone_notification_enabled: self.notification_category_enabled(
+                crate::host::notify::NotificationCategory::PhoneNotification,
+            ),
+            ringfind_notification_enabled: self.notification_category_enabled(
+                crate::host::notify::NotificationCategory::RingFind,
+            ),
             tray_flash_enabled: self.tray_flash_enabled(),
             clipboard_sync_enabled: self.clipboard_sync_enabled(),
             mishare_save_dir: self.mishare_save_dir().unwrap_or_else(|| {

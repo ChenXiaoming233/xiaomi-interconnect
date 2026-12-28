@@ -39,6 +39,10 @@ impl SettingsApi<'_> {
                     device_profile: Default::default(),
                     device_name: crate::paths::platform_name().into(),
                     notifications_enabled: true,
+                    clipboard_notification_enabled: true,
+                    mishare_notification_enabled: true,
+                    phone_notification_enabled: true,
+                    ringfind_notification_enabled: true,
                     tray_flash_enabled: true,
                     cross_device_flow_enabled: true,
                     notification_relay_enabled: true,
@@ -65,6 +69,18 @@ impl SettingsApi<'_> {
                 name
             },
             notifications_enabled: rt.notifications_enabled(),
+            clipboard_notification_enabled: rt.notification_category_enabled(
+                crate::host::notify::NotificationCategory::Clipboard,
+            ),
+            mishare_notification_enabled: rt.notification_category_enabled(
+                crate::host::notify::NotificationCategory::MiShare,
+            ),
+            phone_notification_enabled: rt.notification_category_enabled(
+                crate::host::notify::NotificationCategory::PhoneNotification,
+            ),
+            ringfind_notification_enabled: rt.notification_category_enabled(
+                crate::host::notify::NotificationCategory::RingFind,
+            ),
             tray_flash_enabled: rt.tray_flash_enabled(),
             cross_device_flow_enabled: rt.cross_device_flow_enabled(),
             notification_relay_enabled: rt.notification_relay_enabled(),
@@ -86,6 +102,10 @@ impl SettingsApi<'_> {
 
     bool_setters! {
         set_notifications => (Notifications, set_notifications_enabled),
+        set_clipboard_notification => (ClipboardNotification, set_clipboard_notification_enabled),
+        set_mishare_notification => (MishareNotification, set_mishare_notification_enabled),
+        set_phone_notification => (PhoneNotification, set_phone_notification_enabled),
+        set_ringfind_notification => (RingfindNotification, set_ringfind_notification_enabled),
         set_tray_flash => (TrayFlash, set_tray_flash_enabled),
         set_cross_device_flow_enabled => (CrossDeviceFlow, set_cross_device_flow_enabled),
         set_notification_relay_enabled => (NotificationRelay, set_notification_relay_enabled),

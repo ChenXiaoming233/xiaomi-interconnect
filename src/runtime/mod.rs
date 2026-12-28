@@ -581,6 +581,45 @@ impl Runtime {
         Ok(())
     }
 
+    /// 判断指定业务是否允许弹桌面通知；总开关关闭时所有业务均不弹出。
+    pub(crate) fn notification_allowed(
+        &self,
+        category: crate::host::notify::NotificationCategory,
+    ) -> bool {
+        self.settings.read().is_ok_and(|config| {
+            config.notifications_enabled && config.notification_category_enabled(category)
+        })
+    }
+
+    pub(crate) fn notification_category_enabled(
+        &self,
+        category: crate::host::notify::NotificationCategory,
+    ) -> bool {
+        self.settings
+            .read()
+            .is_ok_and(|config| config.notification_category_enabled(category))
+    }
+
+    pub(crate) fn set_clipboard_notification_enabled(&self, enabled: bool) -> anyhow::Result<()> {
+        self.update_config(|config| config.clipboard_notification_enabled = enabled)?;
+        Ok(())
+    }
+
+    pub(crate) fn set_mishare_notification_enabled(&self, enabled: bool) -> anyhow::Result<()> {
+        self.update_config(|config| config.mishare_notification_enabled = enabled)?;
+        Ok(())
+    }
+
+    pub(crate) fn set_phone_notification_enabled(&self, enabled: bool) -> anyhow::Result<()> {
+        self.update_config(|config| config.phone_notification_enabled = enabled)?;
+        Ok(())
+    }
+
+    pub(crate) fn set_ringfind_notification_enabled(&self, enabled: bool) -> anyhow::Result<()> {
+        self.update_config(|config| config.ringfind_notification_enabled = enabled)?;
+        Ok(())
+    }
+
     pub(crate) fn tray_flash_enabled(&self) -> bool {
         self.settings.read().is_ok_and(|config| config.tray_flash_enabled)
     }

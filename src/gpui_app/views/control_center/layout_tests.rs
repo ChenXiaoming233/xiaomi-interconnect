@@ -202,6 +202,20 @@ fn settings_keep_actions_visible_and_clear_confirmation_when_switching(cx: &mut 
                 header.left()
             );
             assert_eq!(cx.debug_bounds("settings-close"), Some(close));
+            if tab == ControlTab::General {
+                let theme = cx.debug_bounds("settings-theme").unwrap();
+                let startup = cx.debug_bounds("ctrl-autostart-switch").unwrap();
+                assert_eq!(header.left(), startup.left());
+                assert_eq!(theme.right(), startup.right());
+                assert!(theme.top() >= header.bottom() && theme.bottom() < startup.top());
+                // 新增通知分类开关后保留时长位于首屏下方，滚到底部再校验其可见性。
+                cx.simulate_event(ScrollEvent {
+                    position: panel.center(),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+                    ..Default::default()
+                });
+                cx.run_until_parked();
+            }
             let bounds = cx.debug_bounds(action).unwrap();
             assert!(
                 bounds.top() >= header.bottom() && bounds.bottom() < panel.bottom(),
@@ -236,13 +250,6 @@ fn settings_keep_actions_visible_and_clear_confirmation_when_switching(cx: &mut 
                 );
             } else {
                 assert!(bounds.left() >= header.left(), "{tab:?}");
-            }
-            if tab == ControlTab::General {
-                let theme = cx.debug_bounds("settings-theme").unwrap();
-                let startup = cx.debug_bounds("ctrl-autostart-switch").unwrap();
-                assert_eq!(header.left(), startup.left());
-                assert_eq!(theme.right(), startup.right());
-                assert!(theme.top() >= header.bottom() && theme.bottom() < startup.top());
             }
         }
     }
@@ -391,12 +398,95 @@ fn disabled_preferences_ignore_clicks_and_keep_their_values(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+async fn notification_categories_follow_master_switch_and_keep_preferences(
+    cx: &mut TestAppContext,
+) {
+    // 设置命令使用共享阻塞池，允许停放并等待写入完成后再校验界面与后端。
+    cx.background_executor.allow_parking();
+    let backend = TestBackend::new();
+    let (view, cx) = cx.add_window_view(|_, cx| settings(backend.client.clone(), cx));
+    cx.simulate_resize(crate::gpui_app::workspace_window_sizes(true).1);
+    cx.run_until_parked();
+    click("ctrl-nav-general", cx);
+
+    click("ctrl-clipboard-notification-switch", cx);
+    cx.condition(&view, |view, _| {
+        !view.setting_in_progress && view.pending_settings.is_empty()
+    })
+    .await;
+    cx.run_until_parked();
+    assert!(
+        view.read_with(cx, |view, cx| !view.snapshot(cx).clipboard_notification_enabled)
+    );
+    assert!(
+        view.read_with(cx, |view, cx| view.snapshot(cx).mishare_notification_enabled)
+    );
+
+    click("ctrl-notify-switch", cx);
+    cx.condition(&view, |view, _| {
+        !view.setting_in_progress && view.pending_settings.is_empty()
+    })
+    .await;
+    cx.run_until_parked();
+    for selector in [
+        "ctrl-clipboard-notification-switch",
+        "ctrl-mishare-notification-switch",
+        "ctrl-phone-notification-switch",
+        "ctrl-ringfind-notification-switch",
+    ] {
+        assert!(cx.debug_bounds(selector).is_none(), "{selector} 应随总开关隐藏");
+    }
+    assert!(
+        view.read_with(cx, |view, cx| view.snapshot(cx).mishare_notification_enabled)
+    );
+    assert!(
+        view.read_with(cx, |view, cx| !view.snapshot(cx).clipboard_notification_enabled)
+    );
+
+    click("ctrl-notify-switch", cx);
+    cx.condition(&view, |view, _| {
+        !view.setting_in_progress && view.pending_settings.is_empty()
+    })
+    .await;
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |view, cx| view.snapshot(cx).notifications_enabled));
+    assert!(cx.debug_bounds("ctrl-clipboard-notification-switch").is_some());
+    assert!(cx.debug_bounds("ctrl-mishare-notification-switch").is_some());
+    assert!(cx.debug_bounds("ctrl-phone-notification-switch").is_some());
+    assert!(cx.debug_bounds("ctrl-ringfind-notification-switch").is_some());
+    assert!(
+        view.read_with(cx, |view, cx| !view.snapshot(cx).clipboard_notification_enabled)
+    );
+    click("ctrl-clipboard-notification-switch", cx);
+    cx.condition(&view, |view, _| {
+        !view.setting_in_progress && view.pending_settings.is_empty()
+    })
+    .await;
+    cx.run_until_parked();
+    assert!(
+        view.read_with(cx, |view, cx| view.snapshot(cx).clipboard_notification_enabled)
+    );
+
+    let persisted = backend.client.settings().snapshot();
+    assert!(persisted.notifications_enabled);
+    assert!(persisted.clipboard_notification_enabled);
+    assert!(persisted.mishare_notification_enabled);
+}
+
+#[gpui::test]
 fn retention_menu_opens_above_its_button_and_blocks_navigation(cx: &mut TestAppContext) {
     let backend = TestBackend::new();
     let (view, cx) = cx.add_window_view(|_, cx| settings(backend.client.clone(), cx));
     cx.simulate_resize(crate::gpui_app::workspace_window_sizes(true).1);
     cx.run_until_parked();
     click("ctrl-nav-general", cx);
+    let panel = cx.debug_bounds("settings-panel").unwrap();
+    cx.simulate_event(ScrollEvent {
+        position: panel.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
     click("settings-retention", cx);
     let trigger = cx.debug_bounds("settings-retention").unwrap();
     let menu = cx.debug_bounds("settings-retention-menu").unwrap();

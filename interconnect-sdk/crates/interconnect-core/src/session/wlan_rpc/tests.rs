@@ -1518,8 +1518,8 @@ fn inbound_wlan_subroute_ignores_benign_p2p_server_query_only_when_opted_in() {
         let query_upgrade = LogiConnUpgradeFrame {
             frame_type: 2,
             server_query: Some(LogiConnServerQueryFrame {
-                can_be_client: true,
-                can_be_server: Some(true),
+                can_be_server: true,
+                can_be_client: Some(true),
                 ..Default::default()
             }),
             ..Default::default()
@@ -1678,8 +1678,8 @@ fn inbound_wlan_subroute_ignores_benign_p2p_server_query_only_when_opted_in() {
     inner.upgrade = Some(LogiConnUpgradeFrame {
         frame_type: 2,
         server_query: Some(LogiConnServerQueryFrame {
-            can_be_client: true,
-            can_be_server: Some(true),
+            can_be_server: true,
+            can_be_client: Some(true),
             ..Default::default()
         }),
         ..Default::default()
@@ -1743,8 +1743,8 @@ fn inbound_wlan_subroute_ignores_benign_p2p_server_query_only_when_opted_in() {
     let stray_query = upgrade_inner_frame(LogiConnUpgradeFrame {
         frame_type: 2,
         server_query: Some(LogiConnServerQueryFrame {
-            can_be_client: true,
-            can_be_server: Some(true),
+            can_be_server: true,
+            can_be_client: Some(true),
             ..Default::default()
         }),
         ..Default::default()
@@ -2147,8 +2147,8 @@ fn two_step_inbound_subroute_accepts_empty_field8_and_p2p_fallback_request() {
         req_inner.upgrade = Some(LogiConnUpgradeFrame {
             frame_type: 2,
             server_query: Some(crate::wire::netbus_frame::LogiConnServerQueryFrame {
-                can_be_client: true,
-                can_be_server: Some(true),
+                can_be_server: true,
+                can_be_client: Some(true),
                 ..Default::default()
             }),
             ..Default::default()

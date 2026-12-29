@@ -963,7 +963,7 @@ pub fn session_peer_on_local_lan(
 }
 
 /// 应答手机的 `ServerQuery`。平台能加入 Wi-Fi Direct 时返回带客户端能力的应答；
-/// 不能加入时返回 `None`——调用方此时**不要回任何 upgrade 帧**。
+/// 不能加入时返回 `None`，调用方必须拒绝或丢弃当前 P2P 路由，不能发送普通成功应答。
 impl P2pPolicy {
     pub fn p2p_query_response(
         &self,
@@ -1114,8 +1114,8 @@ fn p2p_client_upgrade_reply(
                 // tag 5 是原生 WLAN 配置数据；没有平台数据时留空，不能填入 IPv4 地址。
                 wlan_info: String::new(),
             }),
-            can_be_client: true,
-            can_be_server: Some(false),
+            can_be_server: false,
+            can_be_client: Some(true),
             role_select_type,
             p2p_role_pair,
         }),
@@ -1390,8 +1390,8 @@ impl P2pPolicy {
                     mac_addr: info.mac_addr,
                     wlan_info: String::new(),
                 }),
-                can_be_client,
-                can_be_server: Some(can_be_server),
+                can_be_server,
+                can_be_client: Some(can_be_client),
                 role_select_type: 1,
                 p2p_role_pair: Some(LogiConnQueryP2pRolePairFrame {
                     medium_type: 32,

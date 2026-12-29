@@ -660,7 +660,7 @@ impl MiShareGattSession {
                                     if let Some(ref peer_query) = upg.server_query {
                                         if !is_mc_frame
                                             && logi.encrypt
-                                            && peer_query.can_be_client
+                                            && peer_query.can_be_client_enabled()
                                             && p2p.allow_host_autonomous_go(wire.target, peer_on_lan)
                                         {
                                             if let Some(keys) = auth_state.active_keys.as_ref() {

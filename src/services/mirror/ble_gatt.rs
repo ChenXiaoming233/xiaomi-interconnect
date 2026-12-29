@@ -559,7 +559,7 @@ impl MirrorGattSession {
                             }
                             if let Some(peer_query) = upg.server_query.as_ref() {
                                 if p2p.allow_host_autonomous_go(&service_name, false)
-                                    && peer_query.can_be_client
+                                    && peer_query.can_be_client_enabled()
                                 {
                                     let keys = auth_state
                                         .active_keys

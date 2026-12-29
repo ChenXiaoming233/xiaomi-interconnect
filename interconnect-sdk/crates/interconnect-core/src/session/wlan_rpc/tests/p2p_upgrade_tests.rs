@@ -222,8 +222,8 @@ fn sample_server_query() -> LogiConnUpgradeFrame {
                 frequency: 5180,
                 ..Default::default()
             }),
-            can_be_client: true,
-            can_be_server: Some(true),
+            can_be_server: true,
+            can_be_client: Some(true),
             role_select_type: 1,
             p2p_role_pair: Some(LogiConnQueryP2pRolePairFrame::decode(&roles[..]).unwrap()),
         }),
@@ -277,6 +277,33 @@ fn recv_logical(auth: &mut AuthenticatedWlan) -> LogiConnFrame {
         }
     }
     panic!("等待逻辑控制帧超时");
+}
+
+fn recv_logical_if_available(
+    auth: &mut AuthenticatedWlan,
+    timeout: Duration,
+) -> Option<LogiConnFrame> {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if let Ok(msg) = auth
+            .transport()
+            .receive_message(remaining.min(Duration::from_millis(50)))
+        {
+            let pkt = decode_trans_packet(&msg).ok()?;
+            if pkt.data_type != TRANS_DATA_TYPE_LOGICAL_PROTOCOL {
+                continue;
+            }
+            let mut frames = decode_miconnect_frame(pkt.payload)
+                .ok()?
+                .frame_v0?
+                .logi_conn_frames;
+            if let Some(frame) = frames.pop() {
+                return Some(frame);
+            }
+        }
+    }
+    None
 }
 
 fn setup_wlan_pair(
@@ -454,8 +481,8 @@ fn two_stage_pcmanager_mishare_upgrades_over_p2p_with_channel_user_info_and_nfc_
             .upgrade
             .and_then(|u| u.server_query)
             .expect("服务端应携带 P2P ServerQuery 能力应答");
-        assert!(reply_query.can_be_client);
-        assert_eq!(reply_query.can_be_server, Some(false));
+        assert!(reply_query.can_be_client_enabled());
+        assert!(!reply_query.can_be_server);
 
         // 3) 手机建立本地回环 GO 监听，并在加密 ResponseAck 中下发 ServerAvailable。
         let go_listener = XiaomiKcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -879,9 +906,8 @@ fn p2p_server_available_security_and_unsupported_driver_guards() {
         .is_none());
     let reciprocal = recv_logical(&mut client_auth);
     let server_local_id = u8::try_from(reciprocal.local_id).unwrap();
-    let resp = recv_logical(&mut client_auth);
-    let decoded = decode_protocol_logical_frame(&resp, Some(client_auth.keys())).unwrap();
-    assert!(decoded.upgrade.is_none());
+    assert!(recv_logical_if_available(&mut client_auth, Duration::from_millis(300)).is_none());
+    assert!(!router.routes.contains_key(&conn_id));
 
     // 非 AwaitingP2pServerAvailable 阶段收到 ServerAvailable 必须被拒绝。
     let rogue = encode_protocol_miconnect_frame(
@@ -1438,8 +1464,8 @@ fn autonomous_go_failure_and_apipa_fall_back_to_client_mode_transfer() {
             .upgrade
             .and_then(|u| u.server_query)
             .expect("回退后应回复客户端能力 ServerQuery");
-        assert!(reply_query.can_be_client);
-        assert_eq!(reply_query.can_be_server, Some(false));
+        assert!(reply_query.can_be_client_enabled());
+        assert!(!reply_query.can_be_server);
 
         // 手机改由自身担当 GO 并通过 ResponseAck 下发 ServerAvailable，验证客户端入组完成传输。
         let go_listener = XiaomiKcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -2289,7 +2315,7 @@ fn local_p2p_go_failure_respects_switch_policy_and_never_sends_unauthorized_clie
                 .upgrade
                 .and_then(|u| u.server_query)
                 .expect("允许切网模式回落时应返回客户端能力应答");
-            assert!(query.can_be_client);
+            assert!(query.can_be_client_enabled());
         } else {
             assert!(
                 !router.routes.contains_key(&conn_id),

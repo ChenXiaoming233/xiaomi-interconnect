@@ -433,11 +433,35 @@ mod native_config_tests {
                 frequency: 5805,
                 ..Default::default()
             }),
-            can_be_client: true,
-            can_be_server: Some(true),
+            can_be_server: true,
+            can_be_client: Some(true),
             role_select_type: 1,
             p2p_role_pair: Some(LogiConnQueryP2pRolePairFrame::decode(&roles[..]).unwrap()),
         }
+    }
+
+    #[test]
+    fn server_query_uses_official_role_tags_and_client_default() {
+        let client_only = LogiConnServerQueryFrame {
+            can_be_client: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(client_only.encode_to_vec(), [0x18, 0x01]);
+
+        let server_only = LogiConnServerQueryFrame {
+            can_be_server: true,
+            ..Default::default()
+        };
+        assert_eq!(server_only.encode_to_vec(), [0x10, 0x01]);
+
+        let decoded_server_only = LogiConnServerQueryFrame::decode(&[0x10, 0x01][..]).unwrap();
+        assert!(decoded_server_only.can_be_server);
+        assert!(decoded_server_only.can_be_client.is_none());
+        assert!(decoded_server_only.can_be_client_enabled());
+
+        let decoded_client_disabled =
+            LogiConnServerQueryFrame::decode(&[0x18, 0x00][..]).unwrap();
+        assert!(!decoded_client_disabled.can_be_client_enabled());
     }
 
     #[test]
@@ -451,8 +475,8 @@ mod native_config_tests {
         );
         let query = reply.server_query.unwrap();
         assert_eq!(reply.frame_type, 2);
-        assert!(query.can_be_client);
-        assert_eq!(query.can_be_server, Some(false));
+        assert!(query.can_be_client_enabled());
+        assert!(!query.can_be_server);
         assert_eq!(query.role_select_type, 1);
         assert_eq!(query.client_config.unwrap().frequency, 5805);
         // 网卡字段 5/7 保持 0，链路模式字段 6/8 为 1，不得混入评分或频率。
@@ -483,8 +507,8 @@ mod native_config_tests {
     #[test]
     fn p2p_reply_preserves_legacy_role_selection_without_inventing_pairs() {
         let query = LogiConnServerQueryFrame {
-            can_be_client: true,
-            can_be_server: Some(true),
+            can_be_server: true,
+            can_be_client: Some(true),
             ..Default::default()
         };
         for peer in [None, Some(&query)] {
@@ -629,8 +653,8 @@ mod native_config_tests {
             .expect("仅支持 GO 建组时应构造 server-only 查询帧")
             .server_query
             .unwrap();
-        assert!(!query.can_be_client);
-        assert_eq!(query.can_be_server, Some(true));
+        assert!(!query.can_be_client_enabled());
+        assert!(query.can_be_server);
         let role = &query.p2p_role_pair.unwrap().role_pairs[0];
         assert!(!role.can_be_client);
         assert!(role.can_be_server);

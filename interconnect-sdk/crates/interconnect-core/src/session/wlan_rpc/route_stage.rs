@@ -548,7 +548,27 @@ pub(super) fn admit_and_respond_inbound_request(
             );
             return Ok(InboundRequestOutcome::KeepRoute(None));
         }
-        InboundP2pDecision::None => {}
+        InboundP2pDecision::None => {
+            // P2P 请求不能降级成 `Response(status=0, upgrade=None)`。手机会把这组帧
+            // 当成应答成功，继续等待 `ServerAvailable`，直到 15 秒后才报 15006。
+            // 开启 `accept_p2p_upgrade_fallback` 的服务允许把这种探询留在当前 WLAN
+            // 线路，继续由下面的普通通道应答完成回退。未开启回退时必须结束当前子路由。
+            let requested_p2p = request.request_conn_type == P2P_MEDIUM_TYPE
+                || upgrade
+                    .as_ref()
+                    .is_some_and(|frame| frame.server_query.is_some());
+            let p2p_backend_unavailable = p2p.is_some_and(|policy| !policy.p2p_supported());
+            if requested_p2p && (!profile.accept_p2p_upgrade_fallback || p2p_backend_unavailable) {
+                tracing::warn!(
+                    service = %route.service,
+                    wire_service = %route.wire_service,
+                    logi_conn_id = id,
+                    conn_type = request.request_conn_type,
+                    "WLAN RPC 未获准 P2P 升级，拒绝发送不带升级信息的成功应答"
+                );
+                return Ok(InboundRequestOutcome::DropRoute);
+            }
+        }
     }
     let server = parse_inbound_channel_server(&request.private_data, &route.service, registry)?;
     send_subroute_accept_response_with_upgrade(

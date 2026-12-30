@@ -6,7 +6,7 @@
 use crate::{
     auth::d2d_cipher::DirectionalD2dKeys,
     driver_api::{
-        wifi_p2p::{P2pHostConfig, P2pHostedGroup},
+        wifi_p2p::P2pHostedGroup,
         StopToken,
     },
     host_api::HostAdapter,
@@ -338,25 +338,13 @@ pub(super) fn spawn_local_p2p_go_prep(
                 PreparedLocalP2pGo,
                 mpsc::Receiver<()>,
             )> {
-                let mut plan = p2p
-                    .plan_go_channel(peer_freq)
-                    .map_err(|reason| anyhow::anyhow!("本地 Autonomous GO 信道规划被拒绝: {reason:?}"))?;
-                let config = P2pHostConfig {
-                    preferred_frequency_mhz: plan.preferred_frequency_mhz.unwrap_or(0),
-                    readiness_timeout: p2p.effective_readiness_timeout(),
-                    ..Default::default()
-                };
                 let hosted = p2p.host_for_service_for_wire(
                     &service_name,
                     peer_on_lan,
                     p2p_required_on_lan,
-                    &config,
+                    peer_freq,
                     &prep_stop,
                 )?;
-                // 仅写入系统实测的 GO 工作频率，未观测到时传 None，绝不伪填期望频率。
-                let observed_freq =
-                    (hosted.channel_or_freq >= 2400).then_some(hosted.channel_or_freq);
-                p2p.finalize_go_channel(&mut plan, observed_freq);
                 anyhow::ensure!(
                     !hosted.local_addr.is_unspecified()
                         && !hosted.local_addr.is_link_local()

@@ -211,6 +211,7 @@ mod winrt {
     };
     use crate::wifi_p2p::{native, snapshot};
     use anyhow::{anyhow, bail};
+    use interconnect_core::driver_api::wifi_p2p::PrimaryNetworkSnapshot;
     use interconnect_core::driver_api::wifi_p2p::{
         NetworkInterfaceId, P2pHostConfig, P2pHostedGroup, P2pJoinGuard, P2pSessionToken,
     };
@@ -308,13 +309,14 @@ mod winrt {
     pub(crate) fn host_autonomous_go(
         config: &P2pHostConfig,
         stop: StopToken,
-    ) -> anyhow::Result<P2pHostedGroup> {
+        baseline: Option<&PrimaryNetworkSnapshot>,
+    ) -> anyhow::Result<(P2pHostedGroup, Option<PrimaryNetworkSnapshot>)> {
         stop.check()?;
         crate::com::ensure_com_initialized();
 
         let session = P2pSessionToken::acquire()?;
-        // 步骤 1：建组前采集主网络快照，供就绪后复核主 Wi-Fi 与默认路由未被破坏。
-        let primary_before = snapshot::snapshot_primary_network();
+        // 步骤 1：持锁后复核基线是否可用。
+        let primary_before = snapshot::baseline_for_go(baseline, snapshot::snapshot_primary_network);
 
         // 步骤 2：资源与子网冲突预检（拦截非虚拟适配器占用的 192.168.137.0/24 冲突）。
         let initial_candidates = snapshot_adapter_candidates().unwrap_or_default();
@@ -514,7 +516,7 @@ mod winrt {
                         actual_frequency_mhz,
                         "Windows Wi-Fi Direct Autonomous GO virtual adapter ready"
                     );
-                    return Ok(P2pHostedGroup {
+                    let hosted = P2pHostedGroup {
                         ssid,
                         passphrase,
                         local_addr,
@@ -522,7 +524,8 @@ mod winrt {
                         channel_or_freq: actual_frequency_mhz,
                         mac_addr,
                         guard: Box::new(guard),
-                    });
+                    };
+                    return Ok((hosted, primary_after));
                 }
             }
 

@@ -86,7 +86,6 @@ impl PreparedOutboundLocalGo {
         local_device_type: u32,
         stop: &crate::driver_api::StopToken,
     ) -> anyhow::Result<Self> {
-        use crate::driver_api::wifi_p2p::P2pHostConfig;
         use std::net::{IpAddr, SocketAddr};
 
         stop.check()?;
@@ -112,19 +111,8 @@ impl PreparedOutboundLocalGo {
                     mpsc::Sender<()>,
                     mpsc::Receiver<()>,
                 )> {
-                    let mut plan = p2p.plan_go_channel(peer_freq).map_err(|reason| {
-                        anyhow::anyhow!("出站本地 Autonomous GO 信道规划被拒绝: {reason:?}")
-                    })?;
-                    let config = P2pHostConfig {
-                        preferred_frequency_mhz: plan.preferred_frequency_mhz.unwrap_or(0),
-                        readiness_timeout: p2p.effective_readiness_timeout(),
-                        ..Default::default()
-                    };
                     let hosted =
-                        p2p.host_for_service(&service, peer_on_lan, &config, &prep_stop)?;
-                    let observed_freq =
-                        (hosted.channel_or_freq >= 2400).then_some(hosted.channel_or_freq);
-                    p2p.finalize_go_channel(&mut plan, observed_freq);
+                        p2p.host_for_service(&service, peer_on_lan, peer_freq, &prep_stop)?;
                     anyhow::ensure!(
                         !hosted.local_addr.is_unspecified()
                             && !hosted.local_addr.is_link_local()

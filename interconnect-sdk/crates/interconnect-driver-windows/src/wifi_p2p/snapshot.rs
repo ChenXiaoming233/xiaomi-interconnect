@@ -32,6 +32,17 @@ pub(super) fn snapshot_primary_network() -> Option<PrimaryNetworkSnapshot> {
     snapshot
 }
 
+/// 持有网卡租约后，若锁前观测无法识别已连接的主网，重新采集以覆盖期间新建的连接。
+pub(super) fn baseline_for_go(
+    baseline: Option<&PrimaryNetworkSnapshot>,
+    capture: impl FnOnce() -> Option<PrimaryNetworkSnapshot>,
+) -> Option<PrimaryNetworkSnapshot> {
+    baseline
+        .filter(|item| item.connected && !item.interface.0.is_empty() && item.network_fingerprint != [0; 32])
+        .cloned()
+        .or_else(capture)
+}
+
 /// 在已打开的 `wlanapi` 句柄上采集主物理无线网卡快照。
 fn capture_primary_network_with_handle(handle: HANDLE) -> Option<PrimaryNetworkSnapshot> {
     let interfaces = native::enumerate_interfaces(handle).ok()?;
@@ -310,6 +321,25 @@ mod tests {
             } else {
                 ConnectivityState::Disconnected
             },
+        }
+    }
+
+    #[test]
+    fn go_reuses_connected_baseline_and_refreshes_unusable_observations() {
+        let online = sample_snapshot(true, Some("primary-guid"));
+        let reused = baseline_for_go(Some(&online), || panic!("有效主网基线不应重复采集"));
+        assert!(reused.unwrap().connected);
+
+        let disconnected = sample_snapshot(false, None);
+        let mut unknown = online.clone();
+        unknown.network_fingerprint = [0; 32];
+        for stale in [None, Some(&disconnected), Some(&unknown)] {
+            let refreshed = baseline_for_go(stale, || Some(online.clone()));
+            assert!(verify_primary_network_intact(
+                refreshed.as_ref(),
+                Some(&disconnected),
+                None,
+            ).is_err());
         }
     }
 

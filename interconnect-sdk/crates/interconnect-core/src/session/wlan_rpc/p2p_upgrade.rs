@@ -33,7 +33,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::{mpsc, Arc},
     thread::JoinHandle,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// 后台准备本地 Autonomous GO 组与 KCP 监听端口的最大等待时长；超时无缝回退客户端模式。
@@ -338,13 +338,21 @@ pub(super) fn spawn_local_p2p_go_prep(
                 PreparedLocalP2pGo,
                 mpsc::Receiver<()>,
             )> {
+                let started = Instant::now();
                 let hosted = p2p.host_for_service_for_wire(
                     &service_name,
                     peer_on_lan,
                     p2p_required_on_lan,
                     peer_freq,
                     &prep_stop,
-                )?;
+                ).inspect_err(|_| tracing::warn!(
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "GO 建组失败"
+                ))?;
+                tracing::info!(
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "GO 建组及主网复核完成"
+                );
                 anyhow::ensure!(
                     !hosted.local_addr.is_unspecified()
                         && !hosted.local_addr.is_link_local()
@@ -353,9 +361,14 @@ pub(super) fn spawn_local_p2p_go_prep(
                     "本地 Autonomous GO 虚拟网卡 IPv4 地址无效（APIPA 或不可用）: {}",
                     hosted.local_addr
                 );
-                let listener =
-                    XiaomiKcpListener::bind(SocketAddr::new(IpAddr::V4(hosted.local_addr), 0))?;
+                let bind_started = Instant::now();
+                let listener = XiaomiKcpListener::bind(SocketAddr::new(IpAddr::V4(hosted.local_addr), 0))
+                    .inspect_err(|_| tracing::warn!("GO 监听：KCP 绑定失败"))?;
                 let kcp_port = listener.local_addr()?.port();
+                tracing::info!(
+                    elapsed_ms = bind_started.elapsed().as_millis() as u64,
+                    "GO 监听：KCP 绑定完成"
+                );
                 let server_available = p2p.build_p2p_server_available_frame(
                     server_query.as_ref(),
                     &hosted,
